@@ -52,6 +52,7 @@ History:
 #include "CryCommon/CryMovie/IMovieSystem.h"
 
 #include "CryGame/GameRules.h"
+#include "HUDCPUThreads.h"
 #include "CryGame/Items/Item.h"
 #include "CryGame/Items/Weapons/Weapon.h"
 #include "CryGame/Items/Weapons/OffHand.h"
@@ -3131,6 +3132,24 @@ bool CHUD::WeaponHasAttachments()
 
 void CHUD::OnPostUpdate(float frameTime)
 {
+	if (g_pGameCVars->cl_cpu_threads || g_pGameCVars->cl_cpu_threads_log)
+	{
+		if (!m_cpuThreadHUD)
+		{
+			m_cpuThreadHUD = std::make_unique<CHUDCPUThreads>();
+		}
+		if (g_pGameCVars->cl_cpu_threads_log >= 2)
+		{
+			INetChannel* pChannel = gEnv->bMultiplayer ? g_pGame->GetIGameFramework()->GetClientChannel() : nullptr;
+			m_cpuThreadHUD->Update(pChannel, m_pGameRules);
+		}
+		m_cpuThreadHUD->Sample(g_pGameCVars->cl_cpu_threads_log);
+	}
+	else
+	{
+		m_cpuThreadHUD.reset();
+	}
+
 	FUNCTION_PROFILER(GetISystem(), PROFILE_GAME);
 
 	if (frameTime > 0.05f)
@@ -3737,6 +3756,16 @@ void CHUD::OnPostUpdate(float frameTime)
 	}
 
 	// Modal dialog box must be always rendered last
+	if (m_cpuThreadHUD && g_pGameCVars->cl_cpu_threads && !m_bInMenu && m_pClientActor)
+	{
+		if (g_pGameCVars->cl_cpu_threads_log < 2)
+		{
+			INetChannel* pChannel = gEnv->bMultiplayer ? g_pGame->GetIGameFramework()->GetClientChannel() : nullptr;
+			m_cpuThreadHUD->Update(pChannel, m_pGameRules);
+		}
+		m_cpuThreadHUD->Render(frameTime);
+	}
+
 	UpdateWarningMessages(frameTime);
 }
 
