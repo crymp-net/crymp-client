@@ -15,6 +15,8 @@
 #include "GameRules.h"
 #include "Game.h"
 #include "GameCVars.h"
+#include "ThreadCPUSampler.h"
+#include "Library/StringTools.h"
 #include "Actors/Actor.h"
 #include "Actors/Player/Player.h"
 #include "HUD/HUD.h"
@@ -328,10 +330,67 @@ void CGameRules::PostSerialize()
 }
 
 //------------------------------------------------------------------------
+void CGameRules::UpdateCPUThreadTelemetry()
+{
+	const bool publish = gEnv->bMultiplayer && g_pGameCVars->sv_cpu_threads;
+	const bool log = g_pGameCVars->sv_cpu_threads_log != 0;
+
+	if (!publish && m_cpuTelemetryPublished)
+	{
+		SetSynchedGlobalValue(GLOBAL_SERVER_CPU_THREADS_KEY, std::string());
+		m_cpuTelemetryPublished = false;
+	}
+
+	if (!publish && !log)
+	{
+		m_cpuThreadSampler.reset();
+		return;
+	}
+
+	if (!m_cpuThreadSampler)
+	{
+		m_cpuThreadSampler = std::make_unique<ThreadCPUSampler>(false);
+	}
+	if (!m_cpuThreadSampler->Update(*gEnv->pSystem))
+	{
+		return;
+	}
+
+	const auto& loads = m_cpuThreadSampler->GetLoads();
+	if (loads[0] < 0.0f)
+	{
+		return;
+	}
+
+	const float mainLoad = clamp_tpl(loads[0], 0.0f, 100.0f);
+	if (log)
+	{
+		CryLogAlways("[Thread CPU] Main %.1f Physics %.1f Network %.1f (%% of one core, -1 = unavailable)",
+			mainLoad, loads[1], loads[2]);
+	}
+
+	if (!publish)
+	{
+		return;
+	}
+
+	const auto tenths = [](float usage)
+	{
+		return usage < 0.0f ? -1 : static_cast<int>(usage * 10.0f + 0.5f);
+	};
+	const auto packet = StringTools::Format("cpu1 %u %d %d %d", ++m_cpuTelemetrySequence,
+		tenths(mainLoad), tenths(loads[1]), tenths(loads[2]));
+	SetSynchedGlobalValue(GLOBAL_SERVER_CPU_THREADS_KEY, packet);
+	m_cpuTelemetryPublished = true;
+}
+
+//------------------------------------------------------------------------
 void CGameRules::Update(SEntityUpdateContext& ctx, int updateSlot)
 {
 	if (updateSlot != 0)
+	{
 		return;
+	}
 
 	//g_pGame->GetServerSynchedStorage()->SetGlobalValue(15, 1026);
 
@@ -339,6 +398,7 @@ void CGameRules::Update(SEntityUpdateContext& ctx, int updateSlot)
 
 	if (server)
 	{
+		UpdateCPUThreadTelemetry();
 		ProcessQueuedExplosions();
 		UpdateEntitySchedules(ctx.fFrameTime);
 

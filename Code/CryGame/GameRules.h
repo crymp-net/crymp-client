@@ -19,6 +19,7 @@
 #endif
 
 
+#include <memory>
 #include "CryCommon/CryAction/IGameObject.h"
 #include "CryCommon/CryAction/IGameRulesSystem.h"
 #include "CryCommon/CryAction/IViewSystem.h"
@@ -99,6 +100,8 @@ struct SAmmoParams;
 } \
 
 
+class ThreadCPUSampler;
+
 class CGameRules :	public CGameObjectExtensionHelper<CGameRules, IGameRules, 64>, 
 										public IActionListener,
 										public IViewSystemListener
@@ -155,6 +158,13 @@ public:
 
 	typedef std::map<IEntity *, float> TExplosionAffectedEntities;
 
+private:
+	void UpdateCPUThreadTelemetry();
+	std::unique_ptr<ThreadCPUSampler> m_cpuThreadSampler;
+	unsigned int m_cpuTelemetrySequence = 0;
+	bool m_cpuTelemetryPublished = false;
+
+public:
 	CGameRules();
 	virtual ~CGameRules();
 	//IGameObjectExtension

@@ -108,6 +108,7 @@ enum ECryGameEvent
 static const int GLOBAL_SERVER_IP_KEY						=	1000;
 static const int GLOBAL_SERVER_PUBLIC_PORT_KEY	= 1001;
 static const int GLOBAL_SERVER_NAME_KEY					=	1002;
+static const int GLOBAL_SERVER_CPU_THREADS_KEY = 1003;
 
 class CGame final : public IGame, public IGameFrameworkListener
 {

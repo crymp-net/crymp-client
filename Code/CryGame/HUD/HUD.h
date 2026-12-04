@@ -64,6 +64,8 @@ class CWeapon;
 
 //-----------------------------------------------------------------------------------------------------
 
+class CHUDCPUThreads;
+
 class CHUD :	public CHUDCommon, 
 							public IGameFrameworkListener, 
 							public IInputEventListener, 
@@ -606,6 +608,7 @@ private:
 	//cached pointer to renderer
 	IRenderer			*m_pRenderer;
 	IUIDraw				*m_pUIDraw;
+	std::unique_ptr<CHUDCPUThreads> m_cpuThreadHUD;
 
 	IActor				*GetSpectatorTarget();
 	EntityId			m_pCurrentSpecTarget;
