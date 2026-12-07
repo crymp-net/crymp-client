@@ -1,13 +1,11 @@
 #include "ThreadCPUSampler.h"
 #include "CryCommon/CrySystem/ISystem.h"
 #include "CryCommon/CrySystem/IThreadTask.h"
-#include <Windows.h>
-#include <tlhelp32.h>
+#include "Library/WinAPI.h"
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
-#include <optional>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
@@ -15,11 +13,6 @@
 
 namespace
 {
-std::uint64_t FileTimeTicks(const FILETIME &time)
-{
-	return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
-}
-
 enum class ThreadRole
 {
 	Other,
@@ -29,7 +22,7 @@ enum class ThreadRole
 	Particles
 };
 
-ThreadRole GetThreadRole(DWORD threadId, DWORD mainThreadId, IThreadTaskManager *pTasks)
+ThreadRole GetThreadRole(unsigned int threadId, unsigned int mainThreadId, IThreadTaskManager *pTasks)
 {
 	if (threadId == mainThreadId)
 	{
@@ -63,46 +56,9 @@ struct ThreadSample
 	std::uint64_t cpu;
 };
 
-using ThreadSamples = std::unordered_map<DWORD, ThreadSample>;
+using ThreadSamples = std::unordered_map<unsigned int, ThreadSample>;
 
-using ThreadHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
-
-struct CachedThread
-{
-	DWORD id;
-	ThreadHandle handle;
-};
-
-using ThreadHandles = std::vector<CachedThread>;
-
-std::optional<ThreadHandles> DiscoverThreads()
-{
-	const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-	if (snapshot == INVALID_HANDLE_VALUE)
-	{
-		return std::nullopt;
-	}
-	const ThreadHandle snapshotHandle(snapshot, CloseHandle);
-	const DWORD processId = GetCurrentProcessId();
-	ThreadHandles handles;
-	THREADENTRY32 entry{};
-	entry.dwSize = sizeof(entry);
-	for (BOOL valid = Thread32First(snapshotHandle.get(), &entry); valid;
-	     entry.dwSize = sizeof(entry), valid = Thread32Next(snapshotHandle.get(), &entry))
-	{
-		if (entry.th32OwnerProcessID != processId)
-		{
-			continue;
-		}
-		const DWORD id = entry.th32ThreadID;
-		ThreadHandle handle(OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, id), CloseHandle);
-		if (handle && GetProcessIdOfThread(handle.get()) == processId)
-		{
-			handles.push_back({id, std::move(handle)});
-		}
-	}
-	return handles;
-}
+using ThreadHandles = std::vector<WinAPI::ProcessThread>;
 
 class ThreadDiscovery
 {
@@ -128,7 +84,7 @@ class ThreadDiscovery
 	{
 		while (!stop.stop_requested())
 		{
-			auto handles = DiscoverThreads();
+			auto handles = WinAPI::GetCurrentProcessThreads();
 			if (handles)
 			{
 				const std::lock_guard lock(m_mutex);
@@ -148,21 +104,16 @@ class ThreadDiscovery
 	std::jthread m_worker;
 };
 
-ThreadSamples ReadThreadCPU(DWORD mainThreadId, IThreadTaskManager *pTasks, const ThreadHandles &handles,
+ThreadSamples ReadThreadCPU(unsigned int mainThreadId, IThreadTaskManager *pTasks, const ThreadHandles &handles,
                             bool sampleParticles)
 {
 	ThreadSamples samples;
-	const auto sample = [&](DWORD id, ThreadRole role, HANDLE handle)
-	{
-		FILETIME created, exited, kernel, user;
-		if (GetThreadTimes(handle, &created, &exited, &kernel, &user))
-		{
-			samples.emplace(id,
-			                ThreadSample{role, FileTimeTicks(created), FileTimeTicks(kernel) + FileTimeTicks(user)});
-		}
-	};
+	WinAPI::ThreadTimes times;
 	//CryMP Call the sampler on the main thread, including before discovery completes.
-	sample(mainThreadId, ThreadRole::Main, GetCurrentThread());
+	if (WinAPI::ReadCurrentThreadTimes(times))
+	{
+		samples.emplace(mainThreadId, ThreadSample{ThreadRole::Main, times.created, times.cpu});
+	}
 	for (const auto &thread : handles)
 	{
 		if (thread.id == mainThreadId)
@@ -171,9 +122,10 @@ ThreadSamples ReadThreadCPU(DWORD mainThreadId, IThreadTaskManager *pTasks, cons
 		}
 		//CryMP CryEngine owns this name registry. Only the main thread looks up names.
 		const auto role = GetThreadRole(thread.id, mainThreadId, pTasks);
-		if (role != ThreadRole::Other && (sampleParticles || role != ThreadRole::Particles))
+		if (role != ThreadRole::Other && (sampleParticles || role != ThreadRole::Particles) &&
+		    WinAPI::ReadThreadTimes(thread, times))
 		{
-			sample(thread.id, role, thread.handle.get());
+			samples.emplace(thread.id, ThreadSample{role, times.created, times.cpu});
 		}
 	}
 	return samples;
@@ -188,7 +140,7 @@ struct ThreadCPUSampler::State
 	}
 
 	const bool sampleParticles;
-	const DWORD mainThread = GetCurrentThreadId();
+	const unsigned int mainThread = WinAPI::GetCurrentThreadID();
 	ThreadDiscovery discovery;
 	ThreadHandles handles;
 	ThreadSamples previous;
