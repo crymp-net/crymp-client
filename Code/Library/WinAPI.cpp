@@ -2,7 +2,6 @@
 #include <string.h>
 
 #include <windows.h>
-#include <tlhelp32.h>
 #include <winhttp.h>
 #include <winnls.h>
 
@@ -1137,35 +1136,19 @@ void WinAPI::ThreadHandleDeleter::operator()(void* pHandle) const
 	CloseHandle(pHandle);
 }
 
-std::optional<std::vector<WinAPI::ProcessThread>> WinAPI::GetCurrentProcessThreads()
+WinAPI::ThreadHandle WinAPI::OpenProcessThread(unsigned int id)
 {
-	const HANDLE pSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-	if (pSnapshot == INVALID_HANDLE_VALUE)
+	ThreadHandle handle(OpenThread(THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, id));
+	if (handle && GetProcessIdOfThread(handle.get()) != GetCurrentProcessId())
 	{
-		return std::nullopt;
+		handle.reset();
 	}
+	return handle;
+}
 
-	const std::unique_ptr<void, ThreadHandleDeleter> snapshot(pSnapshot);
-	const DWORD processID = GetCurrentProcessId();
-	std::vector<ProcessThread> threads;
-	THREADENTRY32 entry{};
-	entry.dwSize = sizeof(entry);
-	for (BOOL valid = Thread32First(snapshot.get(), &entry); valid;
-	     entry.dwSize = sizeof(entry), valid = Thread32Next(snapshot.get(), &entry))
-	{
-		if (entry.th32OwnerProcessID != processID)
-		{
-			continue;
-		}
-
-		std::unique_ptr<void, ThreadHandleDeleter> handle(
-			OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID));
-		if (handle && GetProcessIdOfThread(handle.get()) == processID)
-		{
-			threads.push_back({static_cast<unsigned int>(entry.th32ThreadID), std::move(handle)});
-		}
-	}
-	return threads;
+bool WinAPI::IsThreadRunning(const ThreadHandle& handle)
+{
+	return WaitForSingleObject(handle.get(), 0) == WAIT_TIMEOUT;
 }
 
 static uint64_t FileTimeTicks(const FILETIME& time)
@@ -1185,9 +1168,9 @@ static bool ReadNativeThreadTimes(HANDLE pThread, WinAPI::ThreadTimes& times)
 	return true;
 }
 
-bool WinAPI::ReadThreadTimes(const ProcessThread& thread, ThreadTimes& times)
+bool WinAPI::ReadThreadTimes(const ThreadHandle& handle, ThreadTimes& times)
 {
-	return ReadNativeThreadTimes(thread.handle.get(), times);
+	return ReadNativeThreadTimes(handle.get(), times);
 }
 
 bool WinAPI::ReadCurrentThreadTimes(ThreadTimes& times)

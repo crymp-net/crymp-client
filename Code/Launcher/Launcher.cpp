@@ -11,7 +11,9 @@
 #include "CryCommon/CrySystem/FrameProfiler.h"
 #include "CryCommon/CrySystem/gEnv.h"
 #include "CryCommon/CrySystem/IConsole.h"
+#include "CryCommon/CrySystem/IThreadTask.h"
 #include "CryCommon/CrySystem/ICryPak.h"
+#include "CryGame/CPUThreadRegistry.h"
 #include "CryMP/Client/Client.h"
 #include "CryMP/Server/Server.h"
 #include "CryPhysics/CryPhysics.h"
@@ -955,6 +957,45 @@ static void LogRealWindowsBuild(Logger& logger)
 	logger.LogAlways("Windows build: %hu.%hu.%hu (real)", ver.major, ver.minor, ver.patch);
 }
 
+namespace
+{
+#ifdef BUILD_64BIT
+using SetThreadNameFn = void (*)(IThreadTaskManager*, unsigned int, const char*);
+#else
+using SetThreadNameFn = void (__thiscall*)(IThreadTaskManager*, unsigned int, const char*);
+#endif
+SetThreadNameFn g_pSetThreadName = nullptr;
+
+#ifdef BUILD_64BIT
+void SetThreadNameHook(IThreadTaskManager* pTasks, unsigned int id, const char* name)
+#else
+void __fastcall SetThreadNameHook(IThreadTaskManager* pTasks, void*, unsigned int id, const char* name)
+#endif
+{
+	g_pSetThreadName(pTasks, id, name);
+	CPUThreadRegistry::RegisterThread(id, name);
+}
+
+bool InstallCPUThreadNamingHook(ISystem* pSystem)
+{
+	IThreadTaskManager* pTasks = pSystem->GetIThreadTaskManager();
+	if (!pTasks)
+	{
+		return false;
+	}
+	if (!g_pSetThreadName)
+	{
+		//CryMP SetThreadName follows RegisterTask, UnregisterTask and SetMaxThreadCount.
+		constexpr std::size_t slot = 3;
+		void** pVTable = *reinterpret_cast<void***>(pTasks);
+		g_pSetThreadName = reinterpret_cast<SetThreadNameFn>(pVTable[slot]);
+		const auto pHook = &SetThreadNameHook;
+		WinAPI::FillMem(&pVTable[slot], &pHook, sizeof(pHook));
+	}
+	return true;
+}
+}
+
 static void EnableHiddenProfilerSubsystems(ISystem* pSystem)
 {
 	struct Subsystem
@@ -1499,6 +1540,11 @@ void Launcher::OnEarlyEngineInit(ISystem* pSystem)
 
 	logger.SetVerbosity(verbosity);
 	logger.OpenFile((rootDirPath.empty() ? userDirPath : rootDirPath) / logFileName);
+
+	if (!InstallCPUThreadNamingHook(pSystem))
+	{
+		logger.LogAlways("[CryMP] CPU thread registry unavailable at engine initialization");
+	}
 
 #ifdef CLIENT_LAUNCHER
 	const char* banner = "CryMP Client " CRYMP_VERSION_STRING " " CRYMP_BITS " " CRYMP_BUILD_TYPE;

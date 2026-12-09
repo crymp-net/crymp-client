@@ -8,8 +8,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <optional>
-#include <vector>
 
 namespace WinAPI
 {
@@ -222,11 +220,7 @@ namespace WinAPI
 		void operator()(void* pHandle) const;
 	};
 
-	struct ProcessThread
-	{
-		unsigned int id;
-		std::unique_ptr<void, ThreadHandleDeleter> handle;
-	};
+	using ThreadHandle = std::unique_ptr<void, ThreadHandleDeleter>;
 
 	struct ThreadTimes
 	{
@@ -234,7 +228,8 @@ namespace WinAPI
 		uint64_t cpu;  // 100 ns ticks
 	};
 
-	std::optional<std::vector<ProcessThread>> GetCurrentProcessThreads();
-	bool ReadThreadTimes(const ProcessThread& thread, ThreadTimes& times);
+	ThreadHandle OpenProcessThread(unsigned int id);
+	bool IsThreadRunning(const ThreadHandle& handle);
+	bool ReadThreadTimes(const ThreadHandle& handle, ThreadTimes& times);
 	bool ReadCurrentThreadTimes(ThreadTimes& times);
 }

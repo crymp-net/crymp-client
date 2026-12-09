@@ -3,8 +3,6 @@
 #include <array>
 #include <memory>
 
-struct ISystem;
-
 class ThreadCPUSampler
 {
   public:
@@ -12,8 +10,8 @@ class ThreadCPUSampler
 
 	explicit ThreadCPUSampler(bool sampleParticles);
 	~ThreadCPUSampler();
-	bool Update(ISystem &system);
-	const Loads &GetLoads() const;
+	bool Update();
+	const Loads& GetLoads() const;
 
   private:
 	struct State;

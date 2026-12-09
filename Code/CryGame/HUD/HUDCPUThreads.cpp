@@ -45,7 +45,7 @@ namespace
 
 void CHUDCPUThreads::Sample(int logLevel)
 {
-	if (!m_sampler.Update(*gEnv->pSystem) || logLevel < 1)
+	if (!m_sampler.Update() || logLevel < 1)
 	{
 		return;
 	}

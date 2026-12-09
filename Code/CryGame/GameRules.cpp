@@ -351,7 +351,7 @@ void CGameRules::UpdateCPUThreadTelemetry()
 	{
 		m_cpuThreadSampler = std::make_unique<ThreadCPUSampler>(false);
 	}
-	if (!m_cpuThreadSampler->Update(*gEnv->pSystem))
+	if (!m_cpuThreadSampler->Update())
 	{
 		return;
 	}

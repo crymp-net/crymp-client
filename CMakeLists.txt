@@ -951,6 +951,7 @@ add_library(CryGame OBJECT
 	Code/CryGame/GameFactory.cpp
 	Code/CryGame/GameFactory.h
 	Code/CryGame/GameRules.cpp
+	Code/CryGame/CPUThreadRegistry.cpp
 	Code/CryGame/ThreadCPUSampler.cpp
 	Code/CryGame/ThreadCPUSampler.h
 	Code/CryGame/GameRules.h
