@@ -959,22 +959,16 @@ static void LogRealWindowsBuild(Logger& logger)
 
 namespace
 {
-#ifdef BUILD_64BIT
-using SetThreadNameFn = void (*)(IThreadTaskManager*, unsigned int, const char*);
-#else
-using SetThreadNameFn = void (__thiscall*)(IThreadTaskManager*, unsigned int, const char*);
-#endif
-SetThreadNameFn g_pSetThreadName = nullptr;
-
-#ifdef BUILD_64BIT
-void SetThreadNameHook(IThreadTaskManager* pTasks, unsigned int id, const char* name)
-#else
-void __fastcall SetThreadNameHook(IThreadTaskManager* pTasks, void*, unsigned int id, const char* name)
-#endif
+struct DummyCThreadTaskManager
 {
-	g_pSetThreadName(pTasks, id, name);
-	CPUThreadRegistry::RegisterThread(id, name);
-}
+	static inline void (DummyCThreadTaskManager::*s_pOriginalSetThreadName)(unsigned int id, const char* name);
+
+	void SetThreadName(unsigned int id, const char* name)
+	{
+		(this->*s_pOriginalSetThreadName)(id, name);
+		CPUThreadRegistry::RegisterThread(id, name);
+	}
+};
 
 bool InstallCPUThreadNamingHook(ISystem* pSystem)
 {
@@ -983,14 +977,16 @@ bool InstallCPUThreadNamingHook(ISystem* pSystem)
 	{
 		return false;
 	}
-	if (!g_pSetThreadName)
+	if (!DummyCThreadTaskManager::s_pOriginalSetThreadName)
 	{
 		//CryMP SetThreadName follows RegisterTask, UnregisterTask and SetMaxThreadCount.
 		constexpr std::size_t slot = 3;
 		void** pVTable = *reinterpret_cast<void***>(pTasks);
-		g_pSetThreadName = reinterpret_cast<SetThreadNameFn>(pVTable[slot]);
-		const auto pHook = &SetThreadNameHook;
-		WinAPI::FillMem(&pVTable[slot], &pHook, sizeof(pHook));
+		const auto pHook = &DummyCThreadTaskManager::SetThreadName;
+		static_assert(sizeof(pHook) == sizeof(void*));
+
+		std::memcpy(&DummyCThreadTaskManager::s_pOriginalSetThreadName, &pVTable[slot], sizeof(void*));
+		WinAPI::FillMem(&pVTable[slot], &pHook, sizeof(void*), false);
 	}
 	return true;
 }
