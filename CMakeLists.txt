@@ -951,6 +951,9 @@ add_library(CryGame OBJECT
 	Code/CryGame/GameFactory.cpp
 	Code/CryGame/GameFactory.h
 	Code/CryGame/GameRules.cpp
+	Code/CryGame/CPUThreadRegistry.cpp
+	Code/CryGame/ThreadCPUSampler.cpp
+	Code/CryGame/ThreadCPUSampler.h
 	Code/CryGame/GameRules.h
 	Code/CryGame/GameRulesClientServer.cpp
 	Code/CryGame/HUD/FlashPlayerNULL.h
@@ -960,6 +963,8 @@ add_library(CryGame OBJECT
 	Code/CryGame/HUD/GameFlashLogic.h
 	Code/CryGame/HUD/HUD.cpp
 	Code/CryGame/HUD/HUD.h
+	Code/CryGame/HUD/HUDCPUThreads.cpp
+	Code/CryGame/HUD/HUDCPUThreads.h
 	Code/CryGame/HUD/HUDAirStrike.cpp
 	Code/CryGame/HUD/HUDCommon.cpp
 	Code/CryGame/HUD/HUDCommon.h

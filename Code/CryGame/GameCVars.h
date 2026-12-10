@@ -32,6 +32,10 @@ struct SCVars
 	int		cl_crouchToggle;
 	int		cl_fpBody;
 	int   cl_hud;
+	int   cl_cpu_threads;
+	int   cl_cpu_threads_log;
+	int   sv_cpu_threads;
+	int   sv_cpu_threads_log;
 	int		cl_debugSwimming;
 
 	ICVar* 	ca_GameControlledStrafingPtr;

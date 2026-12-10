@@ -122,6 +122,10 @@ void SCVars::InitCVars(IConsole* pConsole)
 {
 	//client cvars
 	pConsole->Register("cl_hud", &cl_hud, 1, 0, "Show/Hide the HUD", CHUDCommon::HUD);
+	pConsole->Register("cl_cpu_threads", &cl_cpu_threads, 0, VF_NOT_NET_SYNCED, "Show the client and server thread CPU HUD");
+	pConsole->Register("cl_cpu_threads_log", &cl_cpu_threads_log, 0, VF_NOT_NET_SYNCED, "Log thread CPU usage: 1 = client, 2 = client and server");
+	pConsole->Register("sv_cpu_threads", &sv_cpu_threads, 0, VF_NOT_NET_SYNCED, "Publish server thread CPU usage to clients");
+	pConsole->Register("sv_cpu_threads_log", &sv_cpu_threads_log, 0, VF_NOT_NET_SYNCED, "Log server thread CPU usage");
 	pConsole->Register("cl_fov", &cl_fov, 60.0f, 0, "field of view.");
 	pConsole->Register("cl_bob", &cl_bob, 1.0f, 0, "view/weapon bobbing multiplier");
 	pConsole->Register("cl_headBob", &cl_headBob, 1.0f, 0, "head bobbing multiplier");
@@ -874,6 +878,10 @@ void SCVars::ReleaseCVars()
 	pConsole->UnregisterVariable("cl_crouchToggle", true);
 	pConsole->UnregisterVariable("cl_fpBody", true);
 	pConsole->UnregisterVariable("cl_hud", true);
+	pConsole->UnregisterVariable("cl_cpu_threads", true);
+	pConsole->UnregisterVariable("cl_cpu_threads_log", true);
+	pConsole->UnregisterVariable("sv_cpu_threads", true);
+	pConsole->UnregisterVariable("sv_cpu_threads_log", true);
 
 	pConsole->UnregisterVariable("i_staticfiresounds", true);
 	pConsole->UnregisterVariable("i_soundeffects", true);

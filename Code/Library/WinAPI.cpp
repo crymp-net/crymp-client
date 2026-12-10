@@ -1125,3 +1125,55 @@ void WinAPI::SetCurrentThreadName(const char* name)
 	// now the modern approach (Win10+), if available
 	SetCurrentThreadNameModern(name);
 }
+
+unsigned int WinAPI::GetCurrentThreadID()
+{
+	return GetCurrentThreadId();
+}
+
+void WinAPI::ThreadHandleDeleter::operator()(void* pHandle) const
+{
+	CloseHandle(pHandle);
+}
+
+WinAPI::ThreadHandle WinAPI::OpenProcessThread(unsigned int id)
+{
+	ThreadHandle handle(OpenThread(THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, id));
+	if (handle && GetProcessIdOfThread(handle.get()) != GetCurrentProcessId())
+	{
+		handle.reset();
+	}
+	return handle;
+}
+
+bool WinAPI::IsThreadRunning(const ThreadHandle& handle)
+{
+	return WaitForSingleObject(handle.get(), 0) == WAIT_TIMEOUT;
+}
+
+static uint64_t FileTimeTicks(const FILETIME& time)
+{
+	return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+}
+
+static bool ReadNativeThreadTimes(HANDLE pThread, WinAPI::ThreadTimes& times)
+{
+	FILETIME created, exited, kernel, user;
+	if (!GetThreadTimes(pThread, &created, &exited, &kernel, &user))
+	{
+		return false;
+	}
+
+	times = {FileTimeTicks(created), FileTimeTicks(kernel) + FileTimeTicks(user)};
+	return true;
+}
+
+bool WinAPI::ReadThreadTimes(const ThreadHandle& handle, ThreadTimes& times)
+{
+	return ReadNativeThreadTimes(handle.get(), times);
+}
+
+bool WinAPI::ReadCurrentThreadTimes(ThreadTimes& times)
+{
+	return ReadNativeThreadTimes(GetCurrentThread(), times);
+}

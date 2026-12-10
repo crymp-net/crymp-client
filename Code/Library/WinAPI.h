@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 
 namespace WinAPI
 {
@@ -212,4 +213,23 @@ namespace WinAPI
 	/////////////
 
 	void SetCurrentThreadName(const char* name);
+	unsigned int GetCurrentThreadID();
+
+	struct ThreadHandleDeleter
+	{
+		void operator()(void* pHandle) const;
+	};
+
+	using ThreadHandle = std::unique_ptr<void, ThreadHandleDeleter>;
+
+	struct ThreadTimes
+	{
+		uint64_t created;
+		uint64_t cpu;  // 100 ns ticks
+	};
+
+	ThreadHandle OpenProcessThread(unsigned int id);
+	bool IsThreadRunning(const ThreadHandle& handle);
+	bool ReadThreadTimes(const ThreadHandle& handle, ThreadTimes& times);
+	bool ReadCurrentThreadTimes(ThreadTimes& times);
 }
