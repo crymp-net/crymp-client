@@ -1540,7 +1540,7 @@ CPPAPI.AddLocalizedLabel("ui_radio_BTN19", {
 			localized_text = "4 - 修理",
 		},
 		polish = {
-			localized_text = "4 - NIEZBĘDNY MECHANIK", -- missing space after "-"
+			localized_text = "4 -NIEZBĘDNY MECHANIK",
 		},
 		russian = {
 			localized_text = "4 - ТРЕБУЕТСЯ РЕМОНТ", -- original: НУЖЕН ВРАЧ
