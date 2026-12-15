@@ -1667,6 +1667,11 @@ add_executable(${CRYMP_EDITOR_EXE} WIN32
     Code/Launcher/StartupTime.h
     Code/Library/EXELoader.cpp
     Code/Library/EXELoader.h
+	Resources/Manifests/EnableVisualStyles.manifest
+	Resources/Manifests/TrustInfo.manifest
+	Resources/Manifests/VC80_CRT.manifest
+	Resources/Manifests/VC80_MFC.manifest
+	Resources/Manifests/UTF-8.manifest
 )
 
 add_executable(${CRYMP_SERVER_EXE} WIN32
