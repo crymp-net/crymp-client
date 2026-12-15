@@ -23,7 +23,7 @@ extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #ifdef CRYMP_CONSOLE_APP
 int main()
 #else
-int __stdcall WinMain(void*, void*, char, int)
+int __stdcall WinMain(void*, void*, char*, int)
 #endif
 {
     try
