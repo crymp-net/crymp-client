@@ -1128,38 +1128,6 @@ void MemoryPatch::Editor::FixBrokenPanels(void* pEditor, int editorBuild)
     };
 #endif
 
-    switch (editorBuild)
-    {
-#ifdef BUILD_64BIT
-        case 5767:
-        {
-            FillMem(pEditor, 0x36DB6, codeA, sizeof(codeA));
-            FillMem(pEditor, 0x36DCC, codeB, sizeof(codeB));
-            break;
-        }
-
-        case 6670:
-        {
-            FillMem(pEditor, 0x36336, codeA, sizeof(codeA));
-            FillMem(pEditor, 0x3634C, codeB, sizeof(codeB));
-            break;
-        }
-#else
-        case 5767:
-        {
-            FillMem(pEditor, 0x336CF, codeA, sizeof(codeA));
-            FillMem(pEditor, 0x336E0, codeB, sizeof(codeB));
-            break;
-        }
-
-        case 6670:
-        {
-            FillMem(pEditor, 0x32CC1, codeA, sizeof(codeA));
-            FillMem(pEditor, 0x32CD2, codeB, sizeof(codeB));
-            break;
-        }
-#endif
-    }
 }
 
 /**
@@ -1195,33 +1163,5 @@ void MemoryPatch::Editor::HookVersionInit(
     std::memcpy(&code[1], &handler, 4);
 #endif
 
-    switch (editorBuild)
-    {
-#ifdef BUILD_64BIT
-        case 5767:
-        {
-            FillMem(pEditor, 0x28720, code, sizeof(code));
-            break;
-        }
-
-        case 6670:
-        {
-            FillMem(pEditor, 0x27BB0, code, sizeof(code));
-            break;
-        }
-#else
-        case 5767:
-        {
-            FillMem(pEditor, 0x2CBA4, code, sizeof(code));
-            break;
-        }
-
-        case 6670:
-        {
-            FillMem(pEditor, 0x2C1BC, code, sizeof(code));
-            break;
-        }
-#endif
-    }
 }
 
