@@ -627,6 +627,7 @@ void SCVars::InitCVars(IConsole* pConsole)
 	pConsole->Register("mp_ogCloakEffect", &mp_ogCloakEffect, 1, OPTIONAL_SYNC, "Enables old cloak function");
 	pConsole->Register("mp_deadPlayersOnMinimap", &mp_deadPlayersOnMinimap, 0, OPTIONAL_SYNC, "Display dead players on minimap");
 	pConsole->Register("mp_suitHitReaction", &mp_suitHitReaction, 0, OPTIONAL_SYNC, "Activates NanoHitReaction");
+	pConsole->Register("mp_cloakHitReaction", &mp_cloakHitReaction, 0, OPTIONAL_SYNC, "Activates CloakHitReaction");
 	pConsole->Register("mp_chat", &mp_chat, 1, OPTIONAL_SYNC, "Sets chat features support (0: old chat, 1: new chat without server support, 2: new chat with partial server support, 3: new chat with full server support)");
 	pConsole->Register("mp_strafeJump", &mp_strafeJump, 1, OPTIONAL_SYNC, "Enables or disables strafe jumping");
 	pConsole->Register("mp_fpsLimit", &mp_fpsLimit, 0, OPTIONAL_SYNC, "Sets FPS upper boundary (0: disabled)");
