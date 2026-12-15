@@ -483,6 +483,7 @@ struct SCVars
 	int         mp_healthBars;
 	int         mp_deadPlayersOnMinimap;
     int         mp_suitHitReaction;
+	int         mp_cloakHitReaction;
 	int         mp_recycleProjectiles;
     int         mp_ogCloakEffect;
 	float		mp_abandonTime;

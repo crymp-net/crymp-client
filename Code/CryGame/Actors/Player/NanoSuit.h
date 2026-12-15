@@ -296,6 +296,7 @@ private:
 	bool m_active;
 	bool m_bWasSprinting;
 	bool m_bSprintUnderwater;
+	bool m_cloakHitReactionPending;
 
 	bool m_bNightVisionEnabled;
 	bool m_invulnerable;
@@ -308,6 +309,7 @@ private:
 	float m_energyRechargeDelay;
 	float m_healthRegenDelay;
 	float m_defenseHitTimer;
+	float m_cloakHitTimer; //added by sagitta11
 
 	//this is used as a mask for nanosuit features
 	uint16 m_featureMask;
