@@ -403,6 +403,29 @@ void CNanoSuit::Update(float frameTime)
 		m_activationTime = 0.0f;
 	}
 
+if (gEnv->bServer && m_cloakHitReactionPending)
+{
+    m_cloakHitTimer -= frameTime;
+
+    if (m_cloakHitTimer <= 0.0f)
+    {
+        m_cloakHitTimer = 0.0f;
+        m_cloakHitReactionPending = false;
+
+        // Only restore cloak if the player is still in cloak mode.
+        if (m_currentMode == NANOMODE_CLOAK &&
+            m_pOwner->GetHealth() > 0 &&
+            m_energy >= 20.0f)
+        {
+            SetCloak(true);
+
+            m_pOwner->GetGameObject()->ChangedNetworkState(
+                CPlayer::ASPECT_NANO_SUIT_SETTING
+            );
+        }
+    }
+}
+	
 	if (m_defenseHitTimer > 0.0f)
 	{
 		m_defenseHitTimer -= frameTime;
@@ -712,6 +735,24 @@ void CNanoSuit::Hit(int damage)
 			SelectSuitMaterial();
 		m_pOwner->GetGameObject()->ChangedNetworkState(CPlayer::ASPECT_NANO_SUIT_DEFENSE_HIT);
 	}
+
+	if (g_pGameCVars->mp_cloakHitReaction && damage > 0 && m_pOwner && m_pOwner->GetHealth() > 0 && m_currentMode == NANOMODE_CLOAK && m_cloak.m_active)
+{
+    // Remember that the player was cloaked.
+    m_cloakHitReactionPending = true;
+
+    // Reset the timer whenever the player takes damage.
+    m_cloakHitTimer = 0.8f;
+
+    // Disable cloak.
+    SetCloak(false);
+
+    // Synchronize cloak state with clients.
+    m_pOwner->GetGameObject()->ChangedNetworkState(
+        CPlayer::ASPECT_NANO_SUIT_SETTING
+    );
+}
+	
 }
 
 bool CNanoSuit::SetAllSlots(float armor, float strength, float speed)
@@ -773,6 +814,12 @@ bool CNanoSuit::SetMode(ENanoMode mode, bool forceUpdate, bool keepInvul)
 
 	ENanoMode lastMode = m_currentMode;
 	m_currentMode = mode;
+
+	if (mode != NANOMODE_CLOAK)
+{
+    m_cloakHitTimer = 0.0f;
+    m_cloakHitReactionPending = false;
+}
 
 	// CryMP: control character animation speed
 	SetDynamicAnimSpeed(true);
@@ -1411,35 +1458,48 @@ void CNanoSuit::Serialize(TSerialize ser, unsigned aspects)
 	else
 	{
 		if (aspects & CPlayer::ASPECT_NANO_SUIT_SETTING)
-		{
-			uint8 mode = m_currentMode;
-			ser.Value("mode", mode, /* 'ui3' */ 0x00756933);
-			if (ser.IsReading() && (mode != m_currentMode))
-				SetMode((ENanoMode)mode);
-		}
-		if (aspects & CPlayer::ASPECT_NANO_SUIT_ENERGY)
-		{
-			ser.Value("energy", m_energy, 'nNRG');
-			if (ser.IsReading())
-				Balance(m_energy);
-		}
-		if (aspects & CPlayer::ASPECT_NANO_SUIT_INVULNERABLE)
-		{
-			bool invulnerable = m_invulnerable;
-			ser.Value("invulnerable", invulnerable, 'bool');
-			if (ser.IsReading() && (invulnerable != m_invulnerable))
-				SetInvulnerability(invulnerable);
-		}
-		if (aspects & CPlayer::ASPECT_NANO_SUIT_DEFENSE_HIT)
-		{
-			float oldTimer = m_defenseHitTimer;
-			ser.Value("m_defenseHitTimer", m_defenseHitTimer);
-			if (ser.IsReading())
-			{
-				if (oldTimer != m_defenseHitTimer)
-					SelectSuitMaterial();
-			}
-		}
+{
+    uint8 mode = m_currentMode;
+    ser.Value("mode", mode, /* 'ui3' */ 0x00756933);
+
+    if (ser.IsReading() && (mode != m_currentMode))
+        SetMode((ENanoMode)mode);
+
+    bool cloakActive = m_cloak.m_active;
+    ser.Value("cloakActive", cloakActive, 'bool');
+
+    if (ser.IsReading() && (cloakActive != m_cloak.m_active))
+        SetCloak(cloakActive, true);
+}
+
+if (aspects & CPlayer::ASPECT_NANO_SUIT_ENERGY)
+{
+    ser.Value("energy", m_energy, 'nNRG');
+
+    if (ser.IsReading())
+        Balance(m_energy);
+}
+
+if (aspects & CPlayer::ASPECT_NANO_SUIT_INVULNERABLE)
+{
+    bool invulnerable = m_invulnerable;
+    ser.Value("invulnerable", invulnerable, 'bool');
+
+    if (ser.IsReading() && (invulnerable != m_invulnerable))
+        SetInvulnerability(invulnerable);
+}
+
+if (aspects & CPlayer::ASPECT_NANO_SUIT_DEFENSE_HIT)
+{
+    float oldTimer = m_defenseHitTimer;
+    ser.Value("m_defenseHitTimer", m_defenseHitTimer);
+
+    if (ser.IsReading())
+    {
+        if (oldTimer != m_defenseHitTimer)
+            SelectSuitMaterial();
+    }
+}
 	}
 }
 
