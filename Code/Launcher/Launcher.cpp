@@ -39,9 +39,7 @@
 #include "Resources.h"
 #include "StartupTime.h"
 
-#ifdef EDITOR_LAUNCHER //for editor
-//#include "CryMallocHook.h"
-//#include "LauncherCommon.h"
+#ifdef EDITOR_LAUNCHER
 #endif
 
 #include "config.h"
@@ -90,25 +88,6 @@ static void InitCrySystem(void* pCrySystem, SSystemInitParams& params)
 		throw StringTools::ErrorFormat("CrySystem initialization failed!");
 	}
 }
-
-/*static void InitCrySystem(void* pCrySystem, SSystemInitParams& params)
-{
-    using CrySystemEntry = ISystem* (*)(SSystemInitParams&);
-
-    auto entry = reinterpret_cast<CrySystemEntry>(
-        WinAPI::DLL::GetSymbol(pCrySystem, "CreateSystemInterface")
-    );
-
-    if (!entry)
-    {
-        throw StringTools::ErrorFormat("The CrySystem DLL is not valid!");
-    }
-
-    if (!entry(params))
-    {
-        throw StringTools::ErrorFormat("CrySystem initialization failed!");
-    }
-}*/
 
 static void LogBytes(const char* message, std::size_t bytes)
 {
@@ -1125,15 +1104,15 @@ static int g_editorGameBuild = 0;
 
 static void OnEditorVersionInit(MemoryPatch::Editor::Version* version)
 {
-    version->file_major = g_editorVersion.major;
-    version->file_minor = g_editorVersion.minor;
-    version->file_patch = g_editorVersion.patch;
-    version->file_tweak = g_editorVersion.tweak;
+	version->file_major = g_editorVersion.major;
+	version->file_minor = g_editorVersion.minor;
+	version->file_patch = g_editorVersion.patch;
+	version->file_tweak = g_editorVersion.tweak;
 
-    version->product_major = g_editorVersion.major;
-    version->product_minor = g_editorVersion.minor;
-    version->product_patch = g_editorVersion.patch;
-    version->product_tweak = g_editorVersion.tweak;
+	version->product_major = g_editorVersion.major;
+	version->product_minor = g_editorVersion.minor;
+	version->product_patch = g_editorVersion.patch;
+	version->product_tweak = g_editorVersion.tweak;
 }
 
 static void* LoadEditorDLL(const char* name)
