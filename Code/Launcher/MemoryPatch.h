@@ -130,8 +130,9 @@ namespace MemoryPatch
 	}
 
 	namespace Editor
-{
-    struct Version
+	{
+		
+	struct Version
     {
         int file_tweak;
         int file_patch;
@@ -144,13 +145,7 @@ namespace MemoryPatch
         int product_major;
     };
 
-    void FixBrokenPanels(void* pEditor, int editorBuild);
-
-    void HookVersionInit(
-        void* pEditor,
-        int editorBuild,
-        void (*handler)(Version* version)
-    );
-}
-
+		void FixBrokenPanels(void* pEditor, int editorBuild);
+		void HookVersionInit(void* pEditor, int editorBuild, void (*handler)(MemoryPatch::Editor::Version* version));
+	}
 }
