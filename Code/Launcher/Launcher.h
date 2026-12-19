@@ -4,14 +4,13 @@
 
 class Launcher
 {
-    SSystemInitParams m_params = {};
+	SSystemInitParams m_params = {};
 
-    void SetCmdLine();
-    void InitWorkingDirectory();
-
-    void LoadEngine();
-    void PatchEngine();
-    void StartEngine();
+	void SetCmdLine();
+	void InitWorkingDirectory();
+	void LoadEngine();
+	void PatchEngine();
+	void StartEngine();
 
 #ifdef EDITOR_LAUNCHER
     void LoadEditor();
@@ -20,9 +19,9 @@ class Launcher
 #endif
 
 public:
-    Launcher() = default;
+	Launcher() = default;
 
-    int Run(char* cmdLine = nullptr);
+	void Run(char* cmdLine);
 
-    static void OnEarlyEngineInit(ISystem* pSystem);
+	static void OnEarlyEngineInit(ISystem* pSystem);
 };
