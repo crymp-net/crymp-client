@@ -1088,17 +1088,10 @@ void MemoryPatch::FMODEx::Fix64BitHeapAddressTruncation(void* pFMODEx)
 #endif
 }
 
-
 ////////////////////////////////////////////////////////////////////////////////
 // Editor
 ////////////////////////////////////////////////////////////////////////////////
 
-/**
- * Fixes the top right and bottom left panels of the main viewport.
- *
- * In modern windows, these two panels have all their buttons stacked on top
- * of each other.
- */
 void MemoryPatch::Editor::FixBrokenPanels(void* pEditor, int editorBuild)
 {
 #ifdef BUILD_64BIT
@@ -1129,18 +1122,7 @@ void MemoryPatch::Editor::FixBrokenPanels(void* pEditor, int editorBuild)
 #endif
 
 }
-
-/**
- * Hooks Editor version initialization.
- *
- * The original code reads the version resource of the main EXE.
- * Since Editor EXE is loaded as a DLL, it reads the launcher's version
- * resource instead of its own.
- */
-void MemoryPatch::Editor::HookVersionInit(
-    void* pEditor,
-    int editorBuild,
-    void (*handler)(MemoryPatch::Editor::Version* version))
+void MemoryPatch::Editor::HookVersionInit(void* pEditor, int editorBuild, void (*handler)(MemoryPatch::Editor::Version* version))
 {
 #ifdef BUILD_64BIT
     static unsigned char code[] = {
@@ -1161,7 +1143,6 @@ void MemoryPatch::Editor::HookVersionInit(
     };
 
     std::memcpy(&code[1], &handler, 4);
-#endif
+	#endif
 
 }
-
