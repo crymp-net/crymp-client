@@ -39,9 +39,6 @@
 #include "Resources.h"
 #include "StartupTime.h"
 
-#ifdef EDITOR_LAUNCHER
-#endif
-
 #include "config.h"
 
 std::uintptr_t CRYACTION_BASE = 0;
