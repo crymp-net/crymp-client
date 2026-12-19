@@ -951,6 +951,9 @@ add_library(CryGame OBJECT
 	Code/CryGame/GameFactory.cpp
 	Code/CryGame/GameFactory.h
 	Code/CryGame/GameRules.cpp
+	Code/CryGame/CPUThreadRegistry.cpp
+	Code/CryGame/ThreadCPUSampler.cpp
+	Code/CryGame/ThreadCPUSampler.h
 	Code/CryGame/GameRules.h
 	Code/CryGame/GameRulesClientServer.cpp
 	Code/CryGame/HUD/FlashPlayerNULL.h
@@ -960,6 +963,8 @@ add_library(CryGame OBJECT
 	Code/CryGame/HUD/GameFlashLogic.h
 	Code/CryGame/HUD/HUD.cpp
 	Code/CryGame/HUD/HUD.h
+	Code/CryGame/HUD/HUDCPUThreads.cpp
+	Code/CryGame/HUD/HUDCPUThreads.h
 	Code/CryGame/HUD/HUDAirStrike.cpp
 	Code/CryGame/HUD/HUDCommon.cpp
 	Code/CryGame/HUD/HUDCommon.h
@@ -999,8 +1004,8 @@ add_library(CryGame OBJECT
 	Code/CryGame/HUD/HUDVehicleInterface.h
 	Code/CryGame/HUD/HUDWeaponAccessories.cpp
 	Code/CryGame/HUD/ScriptBind_HUD.cpp
-	Code/CryGame/HUD/ScriptBind_HUD.h
 	Code/CryGame/HUD/TeamSelectionPreview.cpp
+	Code/CryGame/HUD/ScriptBind_HUD.h
 	Code/CryGame/Items/FlowItemAnimation.cpp
 	Code/CryGame/Items/FlowItemAnimation.h
 	Code/CryGame/Items/Item.cpp
@@ -1698,6 +1703,7 @@ target_compile_definitions(${CRYMP_SERVER_EXE} PRIVATE SERVER_LAUNCHER)
 
 if(CRYMP_CONSOLE_APP)
 	set_target_properties(${CRYMP_CLIENT_EXE} PROPERTIES WIN32_EXECUTABLE FALSE)
+	set_target_properties(${CRYMP_EDITOR_EXE} PROPERTIES WIN32_EXECUTABLE FALSE)
 	set_target_properties(${CRYMP_SERVER_EXE} PROPERTIES WIN32_EXECUTABLE FALSE)
 endif()
 
