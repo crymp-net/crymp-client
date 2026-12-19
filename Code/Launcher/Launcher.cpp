@@ -11,7 +11,9 @@
 #include "CryCommon/CrySystem/FrameProfiler.h"
 #include "CryCommon/CrySystem/gEnv.h"
 #include "CryCommon/CrySystem/IConsole.h"
+#include "CryCommon/CrySystem/IThreadTask.h"
 #include "CryCommon/CrySystem/ICryPak.h"
+#include "CryGame/CPUThreadRegistry.h"
 #include "CryMP/Client/Client.h"
 #include "CryMP/Server/Server.h"
 #include "CryPhysics/CryPhysics.h"
@@ -31,8 +33,6 @@
 #include "Library/StringTools.h"
 #include "Library/WinAPI.h"
 
-#include "Library/EXELoader.h"
-
 #include "DsoalDeployer.h"
 #include "Launcher.h"
 #include "MemoryPatch.h"
@@ -40,6 +40,14 @@
 #include "StartupTime.h"
 
 #include "config.h"
+
+#include "Library/EXELoader.h"
+
+#ifdef EDITOR_LAUNCHER
+void* g_pEditor = nullptr;
+void* g_pCryGame = nullptr;
+void* g_pXToolkitPro = nullptr;
+#endif
 
 std::uintptr_t CRYACTION_BASE = 0;
 
@@ -63,12 +71,6 @@ void* g_pFmodEvent = nullptr;
 void* g_pFmodEventNet = nullptr;
 bool g_hasC1Fmod = false;
 bool g_hasWarheadWarsFmod = false;
-
-#ifdef EDITOR_LAUNCHER
-void* g_pEditor = nullptr;
-void* g_pCryGame = nullptr;
-void* g_pXToolkitPro = nullptr;
-#endif
 
 static void InitCrySystem(void* pCrySystem, SSystemInitParams& params)
 {
@@ -963,6 +965,41 @@ static void LogRealWindowsBuild(Logger& logger)
 	logger.LogAlways("Windows build: %hu.%hu.%hu (real)", ver.major, ver.minor, ver.patch);
 }
 
+namespace
+{
+struct DummyCThreadTaskManager
+{
+	static inline void (DummyCThreadTaskManager::*s_pOriginalSetThreadName)(unsigned int id, const char* name);
+
+	void SetThreadName(unsigned int id, const char* name)
+	{
+		(this->*s_pOriginalSetThreadName)(id, name);
+		CPUThreadRegistry::RegisterThread(id, name);
+	}
+};
+
+bool InstallCPUThreadNamingHook(ISystem* pSystem)
+{
+	IThreadTaskManager* pTasks = pSystem->GetIThreadTaskManager();
+	if (!pTasks)
+	{
+		return false;
+	}
+	if (!DummyCThreadTaskManager::s_pOriginalSetThreadName)
+	{
+		//CryMP SetThreadName follows RegisterTask, UnregisterTask and SetMaxThreadCount.
+		constexpr std::size_t slot = 3;
+		void** pVTable = *reinterpret_cast<void***>(pTasks);
+		const auto pHook = &DummyCThreadTaskManager::SetThreadName;
+		static_assert(sizeof(pHook) == sizeof(void*));
+
+		std::memcpy(&DummyCThreadTaskManager::s_pOriginalSetThreadName, &pVTable[slot], sizeof(void*));
+		WinAPI::FillMem(&pVTable[slot], &pHook, sizeof(void*), false);
+	}
+	return true;
+}
+}
+
 static void EnableHiddenProfilerSubsystems(ISystem* pSystem)
 {
 	struct Subsystem
@@ -1092,7 +1129,6 @@ void Launcher::InitWorkingDirectory()
 	WinAPI::SetWorkingDirectory(dir);
 }
 
-
 #ifdef EDITOR_LAUNCHER //new
 
 
@@ -1149,13 +1185,7 @@ static void* LoadEditorEXE(const char* name)
         const char* error = loader.GetErrorName();
         const char* value = loader.errorValue ? loader.errorValue : "";
 
-        throw StringTools::ErrorFormat(
-    "Failed to load %s\n\n%s %s (error: %lu)",
-    name,
-    error,
-    value,
-    loader.sysError
-);
+        throw StringTools::ErrorFormat("Failed to load %s\n\n%s %s (error: %lu)", name, error, value, loader.sysError);
     }
 
     return exe;
@@ -1167,9 +1197,7 @@ static int GetEditorGameBuild(void* pCrySystem)
 
     if (!WinAPI::GetVersionResource(pCrySystem, version))
     {
-        throw StringTools::SysErrorFormat(
-            "Failed to get the game version!"
-        );
+        throw StringTools::SysErrorFormat("Failed to get the game version!");
     }
 
     return version.tweak;
@@ -1187,18 +1215,13 @@ static void VerifyEditorGameBuild(int gameBuild)
             return;
 
         default:
-            throw StringTools::ErrorFormat(
-                "Unsupported Crysis 1 build %d!",
-                gameBuild
-            );
+            throw StringTools::ErrorFormat("Unsupported Crysis 1 build %d!", gameBuild);
     }
 }
 
 static bool IsEditorDX10()
 {
-    return !WinAPI::CmdLine::HasArg("-dx9") &&
-        (WinAPI::CmdLine::HasArg("-dx10") ||
-         WinAPI::IsVistaOrLater());
+    return !WinAPI::CmdLine::HasArg("-dx9") && (WinAPI::CmdLine::HasArg("-dx10") || WinAPI::IsVistaOrLater());
 }
 
 static bool IsEditorFMODExVersionCorrect(
@@ -1227,7 +1250,6 @@ static bool IsEditorFMODExVersionCorrect(
 
 
 #endif
-
 
 void Launcher::LoadEngine()
 {
@@ -1302,6 +1324,21 @@ void Launcher::LoadEngine()
 		{
 			// only the latest Crysis 1.2.1 is supported
 			break;
+		}
+		case 6527:
+		case 6566:
+		case 6586:
+		case 6627:
+		case 6670:
+		case 6729:
+		{
+			throw StringTools::ErrorFormat("Crysis Wars is not supported!");
+		}
+		case 687:
+		case 710:
+		case 711:
+		{
+			throw StringTools::ErrorFormat("Crysis Warhead is not supported!");
 		}
 		default:
 		{
@@ -1399,7 +1436,6 @@ void Launcher::LoadEngine()
 	}
 }
 
-
 #ifdef EDITOR_LAUNCHER
 
 void Launcher::LoadEditor()
@@ -1416,17 +1452,12 @@ void Launcher::LoadEditor()
 
     if (!WinAPI::GetVersionResource(g_pEditor, g_editorVersion))
     {
-        throw StringTools::SysErrorFormat(
-            "Failed to get the Editor version!"
-        );
+        throw StringTools::SysErrorFormat("Failed to get the Editor version!");
     }
 
     if (g_editorVersion.tweak != 5767)
     {
-        throw StringTools::ErrorFormat(
-            "Unsupported Crysis 1 Editor build %d!",
-            g_editorVersion.tweak
-        );
+        throw StringTools::ErrorFormat("Unsupported Crysis 1 Editor build %d!", g_editorVersion.tweak);
     }
 
     // Load required engine DLLs
@@ -1437,29 +1468,24 @@ void Launcher::LoadEditor()
     // Load renderer
     if (IsEditorDX10())
     {
-        g_pCryRenderD3D10 =
-            LoadEditorDLL("CryRenderD3D10.dll");
+        g_pCryRenderD3D10 = LoadEditorDLL("CryRenderD3D10.dll");
     }
     else
     {
-        g_pCryRenderD3D9 =
-            LoadEditorDLL("CryRenderD3D9.dll");
+        g_pCryRenderD3D9 = LoadEditorDLL("CryRenderD3D9.dll");
     }
 
     // Load FMOD
 #ifdef BUILD_64BIT
     g_pFmodEx = LoadEditorDLL("fmodex64.dll");
-    g_pXToolkitPro =
-        LoadEditorDLL("ToolkitPro1042vc80x64.dll");
+    g_pXToolkitPro = LoadEditorDLL("ToolkitPro1042vc80x64.dll");
 #else
     g_pFmodEx = LoadEditorDLL("fmodex.dll");
-    g_pXToolkitPro =
-        LoadEditorDLL("ToolkitPro1042vc80.dll");
+    g_pXToolkitPro = LoadEditorDLL("ToolkitPro1042vc80.dll");
 #endif
 
     // Load sound system
-    g_pCrySoundSystem =
-        LoadEditorDLL("CrySoundSystem.dll");
+    g_pCrySoundSystem = LoadEditorDLL("CrySoundSystem.dll");
 }
 
 #endif
@@ -1583,44 +1609,27 @@ void Launcher::PatchEngine()
 	}
 }
 
-
 #ifdef EDITOR_LAUNCHER
 
 void Launcher::PatchEditor()
 {
     if (g_pEditor)
     {
-        MemoryPatch::Editor::FixBrokenPanels(
-            g_pEditor,
-            g_editorVersion.tweak
-        );
+        MemoryPatch::Editor::FixBrokenPanels(g_pEditor, g_editorVersion.tweak);
 
-        MemoryPatch::Editor::HookVersionInit(
-            g_pEditor,
-            g_editorVersion.tweak,
-            &OnEditorVersionInit
-        );
+        MemoryPatch::Editor::HookVersionInit(g_pEditor, g_editorVersion.tweak, &OnEditorVersionInit);
     }
 
     if (g_pCryAction)
     {
-        MemoryPatch::CryAction::HookCryWarning(
-            g_pCryAction,
-            &OnCryWarning
-        );
+        MemoryPatch::CryAction::HookCryWarning(g_pCryAction, &OnCryWarning);
 
-        MemoryPatch::CryAction::HookGameWarning(
-            g_pCryAction,
-            &OnGameWarning
-        );
+        MemoryPatch::CryAction::HookGameWarning(g_pCryAction, &OnGameWarning);
     }
 
     if (g_pCryNetwork)
     {
-        MemoryPatch::CryNetwork::HookCryWarning(
-            g_pCryNetwork,
-            &OnCryWarning
-        );
+        MemoryPatch::CryNetwork::HookCryWarning(g_pCryNetwork, &OnCryWarning);
     }
 
     if (g_pCrySystem)
@@ -1629,52 +1638,30 @@ void Launcher::PatchEditor()
 
         MemoryPatch::CrySystem::FixCPUInfoOverflow(g_pCrySystem);
 
-        MemoryPatch::CrySystem::HookError(
-            g_pCrySystem,
-            &CrashLogger::OnEngineError
-        );
+        MemoryPatch::CrySystem::HookError(g_pCrySystem, &CrashLogger::OnEngineError);
 
-        MemoryPatch::CrySystem::HookCryWarning(
-            g_pCrySystem,
-            &OnCryWarning
-        );
+        MemoryPatch::CrySystem::HookCryWarning(g_pCrySystem, &OnCryWarning);
     }
 
     if (g_pCryRenderD3D9)
     {
-        MemoryPatch::CryRenderD3D9::HookAdapterInfo(
-            g_pCryRenderD3D9,
-            &OnD3D9Info
-        );
+        MemoryPatch::CryRenderD3D9::HookAdapterInfo(g_pCryRenderD3D9, &OnD3D9Info);
     }
 
     if (g_pCryRenderD3D10)
     {
-        MemoryPatch::CryRenderD3D10::FixLowRefreshRateBug(
-            g_pCryRenderD3D10
-        );
+        MemoryPatch::CryRenderD3D10::FixLowRefreshRateBug(g_pCryRenderD3D10);
 
-        MemoryPatch::CryRenderD3D10::HookAdapterInfo(
-            g_pCryRenderD3D10,
-            &OnD3D10Info
-        );
+        MemoryPatch::CryRenderD3D10::HookAdapterInfo(g_pCryRenderD3D10, &OnD3D10Info);
 
-        MemoryPatch::CryRenderD3D10::HookInitAPI(
-            g_pCryRenderD3D10,
-            &OnD3D10Init
-        );
+        MemoryPatch::CryRenderD3D10::HookInitAPI(g_pCryRenderD3D10, &OnD3D10Init);
     }
 
-    if (g_pFmodEx &&
-    IsEditorFMODExVersionCorrect(
-        g_pFmodEx,
-        g_editorGameBuild
-    ))
+    if (g_pFmodEx && IsEditorFMODExVersionCorrect(g_pFmodEx, g_editorGameBuild))
 {
-    MemoryPatch::FMODEx::Fix64BitHeapAddressTruncation(
-        g_pFmodEx
-    );
+    MemoryPatch::FMODEx::Fix64BitHeapAddressTruncation(g_pFmodEx);
 }
+
 }
 
 #endif
@@ -1697,33 +1684,20 @@ int Launcher::StartEditor(char* cmdLine)
 
     if (!mfc80)
     {
-        throw StringTools::ErrorFormat(
-            "Failed to load MFC80.dll!"
-        );
+        throw StringTools::ErrorFormat("Failed to load MFC80.dll!");
     }
 
-    void* function = WinAPI::DLL::GetSymbol(
-        mfc80,
-        reinterpret_cast<const char*>(ordinal)
-    );
+    void* function = WinAPI::DLL::GetSymbol(mfc80, reinterpret_cast<const char*>(ordinal));
 
     if (!function)
     {
-        throw StringTools::ErrorFormat(
-            "Failed to find AfxWinMain in MFC80.dll!"
-        );
+        throw StringTools::ErrorFormat("Failed to find AfxWinMain in MFC80.dll!");
     }
 
-    return reinterpret_cast<TAfxWinMain>(function)(
-        g_pEditor,
-        nullptr,
-        cmdLine,
-        10
-    );
+    return reinterpret_cast<TAfxWinMain>(function)(g_pEditor, nullptr, cmdLine, 10);
 }
 
 #endif
-
 
 void Launcher::StartEngine()
 {
@@ -1735,10 +1709,7 @@ void Launcher::StartEngine()
 	{
 		using CryActionEntry = IGameFramework::TEntryFunction;
 
-		auto entry = reinterpret_cast<CryActionEntry>(
-			WinAPI::DLL::GetSymbol(g_pCryAction, "CreateGameFramework")
-		);
-
+		auto entry = static_cast<CryActionEntry>(WinAPI::DLL::GetSymbol(g_pCryAction, "CreateGameFramework"));
 		if (!entry)
 		{
 			throw StringTools::ErrorFormat("The CryAction DLL is not valid!");
@@ -1818,7 +1789,6 @@ void Launcher::StartEngine()
 	gEnv->pSystem->ExecuteCommandLine();
 }
 
-
 void Launcher::OnEarlyEngineInit(ISystem* pSystem)
 {
 	const std::filesystem::path mainDirPath = std::filesystem::current_path();
@@ -1841,6 +1811,11 @@ void Launcher::OnEarlyEngineInit(ISystem* pSystem)
 
 	logger.SetVerbosity(verbosity);
 	logger.OpenFile((rootDirPath.empty() ? userDirPath : rootDirPath) / logFileName);
+
+	if (!InstallCPUThreadNamingHook(pSystem))
+	{
+		logger.LogAlways("[CryMP] CPU thread registry unavailable at engine initialization");
+	}
 
 #ifdef CLIENT_LAUNCHER
 	const char* banner = "CryMP Client " CRYMP_VERSION_STRING " " CRYMP_BITS " " CRYMP_BUILD_TYPE;
@@ -1905,8 +1880,7 @@ struct DummySystemCallback : public ISystemUserCallback
 	void GetMemoryUsage(ICrySizer*) override {}
 };
 
-
-int Launcher::Run(char* cmdLine)
+void Launcher::Run(char* cmdLine)
 {
     DummySystemCallback dummyCallback;
 
@@ -1932,7 +1906,7 @@ int Launcher::Run(char* cmdLine)
     this->LoadEditor();
     this->PatchEditor();
 
-    return this->StartEditor(cmdLine);
+    this->StartEditor(cmdLine);
 
 #else
 
@@ -1977,8 +1951,5 @@ int Launcher::Run(char* cmdLine)
 #endif
     }
 
-    return 0;
-
 #endif
 }
-
