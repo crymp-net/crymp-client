@@ -3,8 +3,8 @@
 #include <cstdio>
 #endif
 
-#include "Library/WinAPI.h"
 #include "Library/StringTools.h"
+#include "Library/WinAPI.h"
 
 #include "Launcher.h"
 #include "config.h"
@@ -23,19 +23,19 @@ extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #ifdef CRYMP_CONSOLE_APP
 int main()
 #else
-int __stdcall WinMain(void*, void*, char*, int)
+int __stdcall WinMain(void*, void*, char* cmdLine, int)
 #endif
 {
     try
     {
 #ifdef EDITOR_LAUNCHER
 #ifdef CRYMP_CONSOLE_APP
-        return Launcher().Run(nullptr);
+        Launcher().Run(nullptr);
 #else
-        return Launcher().Run();
+        Launcher().Run(cmdLine);
 #endif
 #else
-        Launcher().Run();
+        Launcher().Run(cmdLine);
         return 0;
 #endif
     }
