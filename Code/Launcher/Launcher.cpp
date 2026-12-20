@@ -1880,7 +1880,7 @@ struct DummySystemCallback : public ISystemUserCallback
 	void GetMemoryUsage(ICrySizer*) override {}
 };
 
-void Launcher::Run(char*)
+void Launcher::Run()
 {
     DummySystemCallback dummyCallback;
 
