@@ -1616,14 +1616,12 @@ void Launcher::PatchEditor()
     if (g_pEditor)
     {
         MemoryPatch::Editor::FixBrokenPanels(g_pEditor, g_editorVersion.tweak);
-
         MemoryPatch::Editor::HookVersionInit(g_pEditor, g_editorVersion.tweak, &OnEditorVersionInit);
     }
 
     if (g_pCryAction)
     {
         MemoryPatch::CryAction::HookCryWarning(g_pCryAction, &OnCryWarning);
-
         MemoryPatch::CryAction::HookGameWarning(g_pCryAction, &OnGameWarning);
     }
 
@@ -1635,11 +1633,8 @@ void Launcher::PatchEditor()
     if (g_pCrySystem)
     {
         MemoryPatch::CrySystem::AllowDX9VeryHighSpec(g_pCrySystem);
-
         MemoryPatch::CrySystem::FixCPUInfoOverflow(g_pCrySystem);
-
         MemoryPatch::CrySystem::HookError(g_pCrySystem, &CrashLogger::OnEngineError);
-
         MemoryPatch::CrySystem::HookCryWarning(g_pCrySystem, &OnCryWarning);
     }
 
@@ -1651,9 +1646,7 @@ void Launcher::PatchEditor()
     if (g_pCryRenderD3D10)
     {
         MemoryPatch::CryRenderD3D10::FixLowRefreshRateBug(g_pCryRenderD3D10);
-
         MemoryPatch::CryRenderD3D10::HookAdapterInfo(g_pCryRenderD3D10, &OnD3D10Info);
-
         MemoryPatch::CryRenderD3D10::HookInitAPI(g_pCryRenderD3D10, &OnD3D10Init);
     }
 
@@ -1912,9 +1905,9 @@ void Launcher::Run()
 
     // Client / Server startup
 #ifdef SERVER_LAUNCHER
-    m_params.isDedicatedServer = true;
+	m_params.isDedicatedServer = true;
 #else
-    m_params.isDedicatedServer = WinAPI::CmdLine::HasArg("-dedicated");
+	m_params.isDedicatedServer = WinAPI::CmdLine::HasArg("-dedicated");
 #endif
 	
 	if (WinAPI::CmdLine::HasArg("-headless"))
