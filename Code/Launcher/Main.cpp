@@ -27,12 +27,12 @@ int __stdcall WinMain(void*, void*, char*, int)
 #endif
 {
 	if (WinAPI::CmdLine::HasArg("-rawdump")) {
-		Launcher().Run(nullptr);
+		Launcher().Run();
 		return 0;
 	} else {
 		try
 		{
-			Launcher().Run(nullptr);
+			Launcher().Run();
 		}
 		catch (const CryMP_Error& error)
 		{
