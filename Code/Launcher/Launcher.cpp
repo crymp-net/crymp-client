@@ -1912,15 +1912,15 @@ void Launcher::Run(char* cmdLine)
 
     // Client / Server startup
 #ifdef SERVER_LAUNCHER
-    m_params.isDedicatedServer = true;
+	m_params.isDedicatedServer = true;
 #else
-    m_params.isDedicatedServer = WinAPI::CmdLine::HasArg("-dedicated");
+	m_params.isDedicatedServer = WinAPI::CmdLine::HasArg("-dedicated");
 #endif
 	
 	if (WinAPI::CmdLine::HasArg("-headless"))
 	{
 		m_params.pUserCallback = &dummyCallback;
-		m_params.isDedicatedServer = true;	
+		m_params.isDedicatedServer = true;
 	}
 
     CryMemoryManager::Init();
@@ -1942,8 +1942,8 @@ void Launcher::Run(char* cmdLine)
     else
     {
 #ifdef CLIENT_LAUNCHER
-        Client client;
-        gClient = &client;
+		Client client;
+		gClient = &client;
 
         this->StartEngine();
 
