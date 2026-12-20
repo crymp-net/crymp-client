@@ -1920,7 +1920,7 @@ void Launcher::Run(char*)
 	if (WinAPI::CmdLine::HasArg("-headless"))
 	{
 		m_params.pUserCallback = &dummyCallback;
-		m_params.isDedicatedServer = true;	
+		m_params.isDedicatedServer = true;
 	}
 
     CryMemoryManager::Init();
@@ -1928,22 +1928,22 @@ void Launcher::Run(char*)
     this->LoadEngine();
     this->PatchEngine();
 
-    RandomGenerator::Init();
+	RandomGenerator::Init();
 
     if (m_params.isDedicatedServer)
     {
         Server server;
         gServer = &server;
 
-        this->StartEngine();
+		this->StartEngine();
 
-        gServer->UpdateLoop();
+		gServer->UpdateLoop();
     }
     else
     {
 #ifdef CLIENT_LAUNCHER
-        Client client;
-        gClient = &client;
+		Client client;
+		gClient = &client;
 
         this->StartEngine();
 
