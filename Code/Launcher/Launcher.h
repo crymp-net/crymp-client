@@ -21,7 +21,7 @@ class Launcher
 public:
 	Launcher() = default;
 
-	void Run(char*);
+	void Run();
 
 	static void OnEarlyEngineInit(ISystem* pSystem);
 };
