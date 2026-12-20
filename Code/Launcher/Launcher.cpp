@@ -1670,9 +1670,9 @@ void Launcher::PatchEditor()
 
 #ifdef EDITOR_LAUNCHER
 
-int Launcher::StartEditor(char* cmdLine)
+int Launcher::StartEditor(char*)
 {
-    using TAfxWinMain = int(__stdcall*)(void*, void*, char*, int);
+    using TAfxWinMain = int(__stdcall*)(void*, void*, const char*, int);
 
 #ifdef BUILD_64BIT
     constexpr std::size_t ordinal = 1225;
@@ -1694,7 +1694,7 @@ int Launcher::StartEditor(char* cmdLine)
         throw StringTools::ErrorFormat("Failed to find AfxWinMain in MFC80.dll!");
     }
 
-    return reinterpret_cast<TAfxWinMain>(function)(g_pEditor, nullptr, cmdLine, 10);
+    return reinterpret_cast<TAfxWinMain>(function)(g_pEditor, nullptr, WinAPI::CmdLine::GetFull(), 10);
 }
 
 #endif
@@ -1880,7 +1880,7 @@ struct DummySystemCallback : public ISystemUserCallback
 	void GetMemoryUsage(ICrySizer*) override {}
 };
 
-void Launcher::Run(char* cmdLine)
+void Launcher::Run(char*)
 {
     DummySystemCallback dummyCallback;
 
@@ -1906,21 +1906,21 @@ void Launcher::Run(char* cmdLine)
     this->LoadEditor();
     this->PatchEditor();
 
-    this->StartEditor(cmdLine);
+    this->StartEditor(nullptr);
 
 #else
 
     // Client / Server startup
 #ifdef SERVER_LAUNCHER
-	m_params.isDedicatedServer = true;
+    m_params.isDedicatedServer = true;
 #else
-	m_params.isDedicatedServer = WinAPI::CmdLine::HasArg("-dedicated");
+    m_params.isDedicatedServer = WinAPI::CmdLine::HasArg("-dedicated");
 #endif
 	
 	if (WinAPI::CmdLine::HasArg("-headless"))
 	{
 		m_params.pUserCallback = &dummyCallback;
-		m_params.isDedicatedServer = true;
+		m_params.isDedicatedServer = true;	
 	}
 
     CryMemoryManager::Init();
@@ -1942,8 +1942,8 @@ void Launcher::Run(char* cmdLine)
     else
     {
 #ifdef CLIENT_LAUNCHER
-		Client client;
-		gClient = &client;
+        Client client;
+        gClient = &client;
 
         this->StartEngine();
 
