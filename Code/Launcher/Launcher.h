@@ -15,13 +15,13 @@ class Launcher
 #ifdef EDITOR_LAUNCHER
     void LoadEditor();
     void PatchEditor();
-    int StartEditor(char* cmdLine);
+    int StartEditor(char*);
 #endif
 
 public:
 	Launcher() = default;
 
-	void Run(char* cmdLine);
+	void Run(char*);
 
 	static void OnEarlyEngineInit(ISystem* pSystem);
 };
