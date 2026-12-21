@@ -1640,9 +1640,11 @@ target_link_libraries(DSOAL PUBLIC OpenAL)
 ################################################################################
 
 set(CRYMP_CLIENT_EXE "CryMP-Client${BUILD_BITS}")
+set(CRYMP_EDITOR_EXE "CryMP-Editor${BUILD_BITS}")
 set(CRYMP_SERVER_EXE "CryMP-Server${BUILD_BITS}")
 
 message(STATUS "Target client executable: ${CRYMP_CLIENT_EXE}.exe")
+message(STATUS "Target editor executable: ${CRYMP_EDITOR_EXE}.exe")
 message(STATUS "Target server executable: ${CRYMP_SERVER_EXE}.exe")
 
 add_executable(${CRYMP_CLIENT_EXE} WIN32
@@ -1660,6 +1662,23 @@ add_executable(${CRYMP_CLIENT_EXE} WIN32
 	Resources/Launcher.manifest
 )
 
+add_executable(${CRYMP_EDITOR_EXE} WIN32
+    Code/Launcher/Launcher.cpp
+    Code/Launcher/Launcher.h
+    Code/Launcher/Main.cpp
+    Code/Launcher/MemoryPatch.cpp
+    Code/Launcher/MemoryPatch.h
+    Code/Launcher/StartupTime.cpp
+    Code/Launcher/StartupTime.h
+    Code/Library/EXELoader.cpp
+    Code/Library/EXELoader.h
+	Resources/Manifests/EnableVisualStyles.manifest
+	Resources/Manifests/TrustInfo.manifest
+	Resources/Manifests/VC80_CRT.manifest
+	Resources/Manifests/VC80_MFC.manifest
+	Resources/Manifests/UTF-8.manifest
+)
+
 add_executable(${CRYMP_SERVER_EXE} WIN32
 	Code/Launcher/Launcher.cpp
 	Code/Launcher/Launcher.h
@@ -1674,14 +1693,17 @@ add_executable(${CRYMP_SERVER_EXE} WIN32
 )
 
 target_link_libraries(${CRYMP_CLIENT_EXE} PRIVATE Base CryGame libogg libvorbis CrySoundSystem OpenAL DSOAL)
+target_link_libraries(${CRYMP_EDITOR_EXE} PRIVATE Base CryGame)
 target_link_libraries(${CRYMP_SERVER_EXE} PRIVATE Base CryGame)
 
 # use these only in Launcher code to avoid recompiling everything for each exe
 target_compile_definitions(${CRYMP_CLIENT_EXE} PRIVATE CLIENT_LAUNCHER)
+target_compile_definitions(${CRYMP_EDITOR_EXE} PRIVATE EDITOR_LAUNCHER)
 target_compile_definitions(${CRYMP_SERVER_EXE} PRIVATE SERVER_LAUNCHER)
 
 if(CRYMP_CONSOLE_APP)
 	set_target_properties(${CRYMP_CLIENT_EXE} PROPERTIES WIN32_EXECUTABLE FALSE)
+	set_target_properties(${CRYMP_EDITOR_EXE} PROPERTIES WIN32_EXECUTABLE FALSE)
 	set_target_properties(${CRYMP_SERVER_EXE} PROPERTIES WIN32_EXECUTABLE FALSE)
 endif()
 
