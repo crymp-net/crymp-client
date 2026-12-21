@@ -3549,8 +3549,7 @@ void CFlashMenuObject::OnPostUpdate(float fDeltaTime)
 			}
 			else if (m_pCurrentFlashMenuScreen != m_apFlashMenuScreens[MENUSCREEN_FRONTENDRESET])
 			{
-				// TODO: use Localize instead of LocalizeEnglish once we have the new CryFont
-				const std::string loadingMsg = LocalizationManager::GetInstance().LocalizeEnglish(status);
+				const std::string loadingMsg = LocalizationManager::GetInstance().Localize(status);
 
 				DisplayLoadingMessage(fDeltaTime, loadingMsg.c_str());
 			}
