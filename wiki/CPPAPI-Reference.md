@@ -94,7 +94,7 @@ All DrawTools elements persist across frames and are automatically cleared on di
 | :--- | :--- | :--- |
 | `CPPAPI.GetLanguage()` | Both | Returns active language name from `LocalizationManager`. |
 | `CPPAPI.LocalizeText(text)` | Both | Localizes a `@label` string via `LocalizationManager`. |
-| `CPPAPI.AddLocalizedLabel(name, params)` | Both | Adds/updates a localization entry (`english_text`, `localized_text`, `english_subtitle`, `localized_subtitle`, `character_name`, `sound_event`, `sound_volume`, `sound_ducking`, `sound_radio_ratio`, `sound_radio_background`, `sound_radio_squelch`, `use_subtitle`, `keep_existing`, and per-language `languages = { German = { ... } }`). |
+| `CPPAPI.AddLocalizedLabel(name, params)` | Both | Adds/updates a localization entry (`english_text`, `localized_text`, `english_subtitle`, `localized_subtitle`, `character_name`, `sound_event`, `sound_volume`, `sound_ducking`, `sound_radio_ratio`, `sound_radio_background`, `sound_radio_squelch`, `use_subtitle`, `keep_existing`, and per-language `languages = { german = { ... } }` using **lowercase** language names). |
 | `CPPAPI.GetMapName()` | Both | Returns current level name from `IGameFramework`. |
 | `CPPAPI.GetLoadingScreenMapPicturePath(level)` | Both | Reads `<level>.xml` `<LoadingScreens>` and returns a random loading screen path (fallback `loading.dds`). |
 | `CPPAPI.GetRenderType()` | Both | Returns integer `ERenderType` from `IRenderer`. |
@@ -126,4 +126,48 @@ local ok, err = CPPAPI.Request({
     end
     System.LogAlways("$3HTTP " .. tostring(code) .. ": " .. response)
 end)
+```
+
+---
+
+## Example: Persistent HUD Overlay with `DrawTools`
+
+`DrawTools` (`Code/CryMP/Client/DrawTools.cpp`) redraws all active items each frame and automatically clears them on disconnect:
+
+```lua
+-- Draw a semi-transparent box and text label
+local boxId = CPPAPI.DrawColorBox(20, 20, 180, 28, 0.0, 0.0, 0.0, 0.65)
+local textId = CPPAPI.DrawText(30, 26, 1.0, 1.0, 0.2, 1.0, 0.2, 1.0, "Score: 0")
+
+-- Update existing text in place by passing its id as the 10th argument
+CPPAPI.DrawText(30, 26, 1.0, 1.0, 0.2, 1.0, 0.2, 1.0, "Score: 42", textId)
+
+-- Remove individual elements (or call CPPAPI.RemoveTextOrImageAll())
+CPPAPI.RemoveTextOrImageById(textId)
+CPPAPI.RemoveTextOrImageById(boxId)
+```
+
+---
+
+## Localization System (`LocalizationManager` & `Localization.lua`)
+
+CryMP replaces the engine's `ILocalizationManager` with `LocalizationManager` (`Code/CrySystem/LocalizationManager.h` / `.cpp`, hooked at vtable index 105 in `Launcher.cpp`).
+
+- **Startup Language Resolution (`ChooseLanguage` in `Launcher.cpp`):**
+  1. `-language <name>` CLI flag
+  2. `g_language` CVar
+  3. `Game/Localized/Default.lng`
+  4. OS system locale (`LocalizationManager::GetLanguageFromSystem()`), then fallback to `English`
+- **Live Reload:** Whenever the language changes (`eAE_languageChanged`), `Client` re-executes `CryMP/Scripts/Localization.lua`.
+- **Adding Custom Labels Safely:** Language keys inside `languages = { ... }` must be **lowercase** (e.g., `czech`, `french`, `german`, `hungarian`, `italian`, `japanese`, `polish`, `russian`, `spanish`, `turkish`). Pass `keep_existing = true` if you do not want to overwrite an existing label:
+
+```lua
+CPPAPI.AddLocalizedLabel("ui_myserver_welcome", {
+    english_text = "Welcome!",
+    keep_existing = true,
+    languages = {
+        german = { localized_text = "Willkommen!" },
+        czech  = { localized_text = "Vítejte!" },
+    },
+})
 ```

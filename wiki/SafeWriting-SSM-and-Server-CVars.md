@@ -106,3 +106,25 @@ SafeWriting still exposes a lightweight `DLLAPI` Lua table for native C++ plugin
 `mp_newSpectator` (`1`), `mp_usePostProcessAimDir` (`1`), `mp_messageCenterColor` (`1`), `mp_animationWeaponMult` (`1.5`), `mp_animationWeaponMultSpeed` (`3.0`), `mp_animationModelMult` (`1.0`), `mp_animationModelMultSpeed` (`1.0`), `mp_menuSpeed` (`3.0`), `mp_hitIndicator` (`1`), `mp_chatHighResolution` (`0`), `mp_spectatorSlowMult` (`0.15`), `mp_buyPageKeepTime` (`30`), `mp_attachBoughtEquipment` (`0`), `mp_netAimLerpFactor` (`20.0`), `mp_netAimLerpFactorCrymp` (`42.0`), `mp_explosiveSilhouettes` (`0`), `mp_recycleProjectiles` (`1`), `mp_abandonTime` (`10.0`), `mp_explosiveRemovalTime` (`30.0`), `mp_explosion_mfx` (`1`), `mp_missileApproachSound` (`1`), `mp_language` (`""`), `cl_hud_chat` (`1`), `ads` (`1`), `hud_teamPreview3D` (`1`), `hud_teamPreviewDistance` (`3.5`), `hud_scale` (`1.0`, clamped `0.4–1.2`, adjustable live with `Left Alt + Up/Down/Right`).
 
 Also note: `sv_maxplayers` has its 32-player upper cap removed on CryMP servers (minimum enforced is `2`).
+
+---
+
+## Live 3D Team Selection Previews (`TeamSelectionPreview`)
+
+In multiplayer, `TeamSelectionPreview` (`Code/CryGame/HUD/TeamSelectionPreview.h` / `.cpp`) renders standalone 3D US and NK nanosuit characters (`nanosuit_us_multiplayer.cdf` / `nanosuit_asian_multiplayer.cdf`) inside the team selection screen instead of static Flash animations:
+
+- **Lifecycle:** Preloaded on `Client::OnLoadingComplete`, kept dormant (`Suspend()`) until the team selection menu opens, and cleared on level start/error (`Reset()`). Cached characters survive HUD reloads.
+- **Fallback:** Setting `hud_teamPreview3D 0` (or failing to load/validate either character's base idle clip) hides the 3D preview and restores the original Flash `Root.Animation1` / `Root.Animation2` clips.
+- **Animation Pools:** `hud_teamUSAnim`, `hud_teamNKAnim`, `hud_teamUSHover`, and `hud_teamNKHover` accept either a single clip name or a **comma-separated list**. Unknown clip names are ignored; empty/invalid pools fall back to `combat_idle_nw_01` (idle) or `combat_weaponPunchIdleUB_nw_01` (hover).
+- **Hover Behavior:** Hovering over a team region smoothly blends in a hover animation on layer 2 (avoiding repeating the previous clip when multiple choices exist) and fades `Root.FlagUS._alpha` / `Root.FlagNK._alpha`.
+- **Rendering:** Uses independent portrait lighting (key + rim lights, `FOB_NO_FOG`) so previews look consistent regardless of map sunlight or weather, and removes `Bip01` root translation so characters stay planted in frame.
+- **Camera Distance:** `hud_teamPreviewDistance` (default `3.5`, clamped `>= 1.0`) controls the camera distance — increase it for wide animations.
+
+### Example (`server.cfg`)
+
+```text
+hud_teamUSAnim "combat_idle_nw_01,relaxed_idle_nw_01"
+hud_teamNKAnim "combat_idle_nw_01"
+hud_teamUSHover "combat_weaponPunchIdleUB_nw_01"
+hud_teamNKHover "combat_weaponPunchIdleUB_nw_01"
+```

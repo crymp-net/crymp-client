@@ -47,6 +47,13 @@ In the original Mod SDK v1.2 baseline, only `Code/CryAction`, `Code/CryCommon`, 
 
 ---
 
+## Built-In Diagnostics (`ParticleManager`)
+
+- `ParticleManager` (`Code/CryMP/Client/ParticleManager.h` / `.cpp`) registers the client console command **`emitters`**, which lists all entity-slot particle emitters, their alive/dead state, `IsProbablyVisible()` status, and parent entity name (useful for diagnosing particle leaks). Its `OnTick()` method is currently a no-op in `v27`.
+- `dumpbinds` (registered in `Client.cpp`) prints both engine action-map key binds and CryMP Lua/command key binds.
+
+---
+
 ## Excluded Large C++ Files (> 100 KB)
 
 Per the analysis criteria, the following C++ files in `v27` exceeded 100 KB and were skipped during documentation generation:

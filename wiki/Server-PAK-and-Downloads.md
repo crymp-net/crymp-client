@@ -58,3 +58,20 @@ Every new connect/disconnect increments `m_contractID`, automatically cancelling
 
 ### Hosting a Server PAK on the Server
 Pass `-pak <path/to/server.pak>` on the dedicated server command line. `Server::Init` loads it before `CGame::Init` and resets `GameObjectSystem`.
+
+---
+
+## `CryPak` Priority & Path Redirects
+
+The custom `CryPak` replacement (`Code/CrySystem/CryPak.h` / `.cpp`) resolves overlapping files using three priority tiers (lowest → highest):
+
+1. `Priority::NORMAL` — Standard game/mod PAKs
+2. `Priority::CLIENT_PAK` — Embedded CryMP client PAK (`RESOURCE_INTERNAL_PAK`)
+3. `Priority::SERVER_PAK` — Active server PAK (**highest priority**; mounted under root `"Game"`)
+
+Because `SERVER_PAK` has the highest priority, files inside a server PAK override both base game assets and embedded CryMP assets (for example, overriding default scripts, materials, or `Libs/TimeOfDay/*.xml` presets).
+
+### Virtual Path Redirects
+- `CryPak::AddRedirect(path, newPath)` maps a virtual path (e.g., `"Levels/multiplayer/ps/mymap"`) to another location (e.g., `"%USER%/Downloads/Levels/multiplayer/ps/mymap"`).
+- `AddRedirect` refuses to replace a more specific existing redirect node and logs an error; `RemoveRedirect(path)` cleans one up.
+- Remember that paths inside a server PAK are rooted at `"Game"`, so reference them without a leading `Game/` prefix (e.g., `"textures/ads/banner.dds"` or `"Libs/TimeOfDay/storm.xml"`).
