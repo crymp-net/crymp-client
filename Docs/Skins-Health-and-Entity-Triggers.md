@@ -40,7 +40,7 @@ end
 
 ### Creating Dynamic Materials Client-Side
 
-If you only ship a texture (`.dds`) rather than a full `.mtl`, you can create a material at runtime on the client using [CPPAPI](CPPAPI-Reference) (for example, via [RPC `Execute`](RPC-System)):
+If you only ship a texture (`.dds`) rather than a full `.mtl`, you can create a material at runtime on the client using [CPPAPI](CPPAPI-Reference) (for example, via [RPC `Execute`](RPC-System.md)):
 
 ```lua
 CPPAPI.CreateMaterialFromTexture("my_custom_skin", "textures/skins/scar_camo.dds")

@@ -144,5 +144,5 @@ gr:SetSynchedGlobalValue(2000, false)
 ## Known `v27` Implementation Notes & Gotchas
 
 1. **`m_activeValues` is not updated for keys `2001`–`2003`:** In `WeatherSystem.cpp`, `WEATHER_WIND`, `WEATHER_FX`, and `WEATHER_LAYERS` check `m_activeValues` against the current SSS string, but only erase empty values rather than writing non-empty values back to `m_activeValues`. As a result, non-empty `2001`/`2002`/`2003` entries are re-evaluated on every 1-second tick (for `2001` wind, `m_originalWind` is already saved so it's idempotent; for `2002`/`2003`, `m_activeEffects` and `m_activeMask` prevent redundant re-spawns/re-applications).
-2. **Use `""`, not `nil`, to clear a value from Lua:** `SetSynchedGlobalValue` asserts on `nil`. See [Coding Practices & Don'ts](Coding-Practices-and-Donts).
-3. **Only `eERType_Brush` and `IStatInstGroup` get weather layers:** Dynamic entities/vehicles are not modified by `2003`. Use [RPC `ApplyLayers`](RPC-System) or [magic entity name prefixes](Skins-Health-and-Entity-Triggers) to apply `frozen` / `dynfrozen` / `wet` to entities.
+2. **Use `""`, not `nil`, to clear a value from Lua:** `SetSynchedGlobalValue` asserts on `nil`. See [Coding Practices & Don'ts](Coding-Practices-and-Donts.md).
+3. **Only `eERType_Brush` and `IStatInstGroup` get weather layers:** Dynamic entities/vehicles are not modified by `2003`. Use [RPC `ApplyLayers`](RPC-System) or [magic entity name prefixes](Skins-Health-and-Entity-Triggers.md) to apply `frozen` / `dynfrozen` / `wet` to entities.

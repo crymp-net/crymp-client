@@ -14,18 +14,18 @@ This wiki is written primarily for **game server developers** (Lua / SafeWriting
 ## Quick Navigation
 
 ### For Game Server Developers
-- [Weather System](Weather-System) — Dynamic TimeOfDay presets, blending, HUD bars, wind, particle FX, and frozen/wet layers
-- [Advertising System](Advertising-System) — Sign material replacement, JSON format, and viewership tracking
-- [Skins, Health & Entity Triggers](Skins-Health-and-Entity-Triggers) — Weapon skins, remote health bars, archetype loader, magic spawn names, and custom hand grips
-- [RPC System](RPC-System) — Server-to-client Lua RPC over `ClStartWorking`, callbacks, entity streaming, and known quirks
-- [CPPAPI Reference](CPPAPI-Reference) — Every C++ function and constant actually bound to Lua in `v27`
-- [SafeWriting SSM & Server CVars](SafeWriting-SSM-and-Server-CVars) — Integrated `ISSM` / SafeWriting hooks, auth flow, `DLLAPI`, and new `mp_*` / `hud_*` CVars
-- [Server PAK & Downloads](Server-PAK-and-Downloads) — How clients fetch maps, cache PAKs, and reset subsystems on connect/disconnect
+- [Weather System](Weather-System.md) — Dynamic TimeOfDay presets, blending, HUD bars, wind, particle FX, and frozen/wet layers
+- [Advertising System](Advertising-System.md) — Sign material replacement, JSON format, and viewership tracking
+- [Skins, Health & Entity Triggers](Skins-Health-and-Entity-Triggers.md) — Weapon skins, remote health bars, archetype loader, magic spawn names, and custom hand grips
+- [RPC System](RPC-System.md) — Server-to-client Lua RPC over `ClStartWorking`, callbacks, entity streaming, and known quirks
+- [CPPAPI Reference](CPPAPI-Reference.md) — Every C++ function and constant actually bound to Lua in `v27`
+- [SafeWriting SSM & Server CVars](SafeWriting-SSM-and-Server-CVars.md) — Integrated `ISSM` / SafeWriting hooks, auth flow, `DLLAPI`, and new `mp_*` / `hud_*` CVars
+- [Server PAK & Downloads](Server-PAK-and-Downloads.md) — How clients fetch maps, cache PAKs, and reset subsystems on connect/disconnect
 
 ### For Client & Engine Developers
-- [Architecture Overview](Architecture-Overview) — Hybrid launcher, DLL patching, subsystem replacements, and connection lifecycle
-- [Project Navigation](Project-Navigation) — Repository map of new modules since baseline and where to make changes
-- [Coding Practices & Don'ts](Coding-Practices-and-Donts) — Conventions, safety rules, and real `v27` gotchas
+- [Architecture Overview](Architecture-Overview.md) — Hybrid launcher, DLL patching, subsystem replacements, and connection lifecycle
+- [Project Navigation](Project-Navigation.md) — Repository map of new modules since baseline and where to make changes
+- [Coding Practices & Don'ts](Coding-Practices-and-Donts.md) — Conventions, safety rules, and real `v27` gotchas
 
 ---
 
@@ -50,4 +50,4 @@ Many CryMP features are controlled from the server via `g_gameRules.game:SetSync
 | Global | `3000` | `string` | `CAdManager` | Advertising server token |
 | Global | `3001` | `string` | `CAdManager` | Advertising JSON response (local/SSS mode) |
 
-> **Warning:** In `v27`, `CScriptBind_GameRules::SetSynchedGlobalValue` and `SetSynchedEntityValue` **assert on `nil`**. See [Coding Practices & Don'ts](Coding-Practices-and-Donts) before attempting to clear a key from Lua.
+> **Warning:** In `v27`, `CScriptBind_GameRules::SetSynchedGlobalValue` and `SetSynchedEntityValue` **assert on `nil`**. See [Coding Practices & Don'ts](Coding-Practices-and-Donts.md) before attempting to clear a key from Lua.
