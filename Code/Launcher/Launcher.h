@@ -12,6 +12,12 @@ class Launcher
 	void PatchEngine();
 	void StartEngine();
 
+#ifdef EDITOR_LAUNCHER
+    void LoadEditor();
+    void PatchEditor();
+    int StartEditor(char*);
+#endif
+
 public:
 	Launcher() = default;
 

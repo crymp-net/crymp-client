@@ -1087,3 +1087,62 @@ void MemoryPatch::FMODEx::Fix64BitHeapAddressTruncation(void* pFMODEx)
 	FillMem(pFMODEx, 0x486B7, &code, sizeof(code));
 #endif
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// Editor
+////////////////////////////////////////////////////////////////////////////////
+
+void MemoryPatch::Editor::FixBrokenPanels(void* pEditor, int editorBuild)
+{
+#ifdef BUILD_64BIT
+    static const unsigned char codeA[] = {
+        0x48, 0xC7, 0x44, 0x24, 0x58,
+        0x00, 0x00, 0x00, 0x00
+    };
+
+    static const unsigned char codeB[] = {
+        0x83, 0xC9, 0xFF,
+        0x48, 0x83, 0xC1, 0x02,
+        0x48, 0x89, 0x4C, 0x24, 0x60,
+        0x90
+    };
+#else
+    static const unsigned char codeA[] = {
+        0x33, 0xFF,
+        0x33, 0xC0,
+        0xB0, 0x01,
+        0x89, 0x45, 0xE8,
+        0x89, 0x45, 0xEC
+    };
+
+    static const unsigned char codeB[] = {
+        0x83, 0x65, 0xE0, 0x00,
+        0x83, 0x65, 0xE4, 0x00
+    };
+#endif
+
+}
+void MemoryPatch::Editor::HookVersionInit(void* pEditor, int editorBuild, void (*handler)(MemoryPatch::Editor::Version* version))
+{
+#ifdef BUILD_64BIT
+    static unsigned char code[] = {
+        0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0x81, 0xC1, 0x10, 0x01, 0x00, 0x00,
+        0xFF, 0xE0
+    };
+
+    std::memcpy(&code[2], &handler, 8);
+#else
+    static unsigned char code[] = {
+        0xB8, 0x00, 0x00, 0x00, 0x00,
+        0x81, 0xC1, 0xE4, 0x00, 0x00, 0x00,
+        0x51,
+        0xFF, 0xD0,
+        0x83, 0xC4, 0x04,
+        0xC3
+    };
+
+    std::memcpy(&code[1], &handler, 4);
+	#endif
+
+}
