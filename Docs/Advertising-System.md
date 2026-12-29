@@ -4,9 +4,6 @@ CryMP `v27` includes `CAdManager` (`Code/CryMP/Client/Advertising.h` / `.cpp`), 
 
 It runs only on clients when `ADS_ENABLED` is `true` and the session is multiplayer (or dev mode).
 
-> **Important `v27` Build Caveat (`REMOTE_ADS` vs `ADS_REMOTE`)**
-> `Advertising.cpp` has `// #define ADS_REMOTE` commented out, and the conditional compilation blocks check `#ifdef REMOTE_ADS` (a different macro name). As a result, in standard `v27` builds **remote HTTP ad fetching and remote ad PAK downloading are inactive**. Only **local SynchedStorage mode** (key `3001`) is active, and ad texture files referenced by `path` must already be available locally (typically bundled in the server PAK).
-
 ---
 
 ## SynchedStorage Keys
