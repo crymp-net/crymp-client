@@ -723,7 +723,7 @@ function SafeWriting:UpdateFillWithAI(mapChanged)
 			local botCount = #aliveBots + #deadBots
 			local teamCap = teamCaps[teamId]
 			local maxBots = math.floor(teamCap * 0.5)
-			local targetBots = math.max(0, math.min(maxBots, teamCap - realCounts[teamId]))
+			local targetBots = math.max(0, maxBots - realCounts[teamId])
 
 			-- Remove excess bots immediately when real players join or exceed the 50% team cap
 			while botCount > targetBots and (#deadBots > 0 or #aliveBots > 0) do
@@ -757,7 +757,7 @@ function SafeWriting:UpdateFillWithAI(mapChanged)
 		local aliveBots, deadBots = getTeamBots(0)
 		local botCount = #aliveBots + #deadBots
 		local maxBots = math.floor(maxPlayers * 0.5)
-		local targetBots = math.max(0, math.min(maxBots, maxPlayers - realCount))
+		local targetBots = math.max(0, maxBots - realCount)
 
 		while botCount > targetBots and (#deadBots > 0 or #aliveBots > 0) do
 			local removeId
