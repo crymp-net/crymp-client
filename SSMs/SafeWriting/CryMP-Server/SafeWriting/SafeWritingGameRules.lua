@@ -1012,6 +1012,48 @@ if not SafeWritingGameRules.UpdatePings then
 		end
 	end
 
+	SafeWritingGameRules.GetDamageAbsorption = function(self, player, hit)
+		if (hit.damage == 0.0 or hit.type == "punish") then
+			return 0;
+		end
+
+		local nanoSuitMode = player.actor:GetNanoSuitMode();
+
+		if (nanoSuitMode == 3) then -- armor mode
+			local currentSuitEnergy = player.actor:GetNanoSuitEnergy();
+
+                        local coefficient = nil
+                        local funcs = SafeWriting.FuncContainer:GetFuncs("GetArmorCoefficient")
+                        if funcs then
+                                for i, v in pairs(funcs) do
+                                        local coef = PluginSafeCall(v, player, hit)
+                                        if coef then
+                                                coefficient = coef
+                                                break
+                                        end
+                                end
+                        end
+
+			coefficient = coefficient or 1
+
+			local suitEnergyLeft = currentSuitEnergy - (hit.damage * 1.5 * coefficient);
+			local absorption = 0.0;
+			if (suitEnergyLeft < 0.0) then
+				player.actor:SetNanoSuitEnergy(0);
+				absorption = 1 + suitEnergyLeft / (hit.damage * 1.5 * coefficient);
+			else
+				player.actor:SetNanoSuitEnergy(suitEnergyLeft);
+				absorption = 1;
+			end
+
+			absorption = math.max(0, absorption);
+
+			return absorption;
+		end
+
+		return 0;
+	end
+
 	SafeWritingGameRules.ProcessActorDamage = function(self, hit)
 		local target = hit.target;
 		if hit.target and hit.shooter and hit.shooter.id ~= hit.target.id then
@@ -1039,6 +1081,9 @@ if not SafeWritingGameRules.UpdatePings then
 		health = math.floor(health - dmg);
 		if dmg ~= 0 then
 			target.actor:SetHealth(health);
+		end
+		if health <= 0 then
+			target.lastCombat = nil
 		end
 		return (health <= 0);
 	end
@@ -1679,7 +1724,7 @@ if not SafeWritingGameRules.UpdatePings then
 					srcname = source:GetName();
 				end
 				local logMsg = mMsg;
-				if ClearString then
+				if ClearString and SafeWriting.Settings.ClearStrings then
 					logMsg = ClearString(logMsg);
 				end
 				if (tgtname == "ALL") then
