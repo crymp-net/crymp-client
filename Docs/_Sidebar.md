@@ -4,6 +4,7 @@
 - [Project Navigation](Project-Navigation.md)
 
 ### Server Developer Guides
+- [AI Bots](AI-Bots.md)
 - [Weather System](Weather-System.md)
 - [Advertising System](Advertising-System.md)
 - [Skins, Health & Entity Triggers](Skins-Health-and-Entity-Triggers.md)

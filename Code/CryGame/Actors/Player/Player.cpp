@@ -6097,7 +6097,7 @@ void CPlayer::UpdateServerAI(float frameTime)
 			playerFwd.NormalizeSafe(Vec3(0.0f, 1.0f, 0.0f));
 			const Vec3 playerRight(playerFwd.y, -playerFwd.x, 0.0f);
 
-			// Spread the 3 squad members neatly behind the player
+			// Keep the 3 squad members within 0.5m of the followed player (sqrt(0.35^2 + 0.35^2) ~ 0.495m)
 			int memberIdx = 0;
 			for (size_t i = 0; i < pSquad->members.size(); ++i)
 			{
@@ -6107,8 +6107,8 @@ void CPlayer::UpdateServerAI(float frameTime)
 					break;
 				}
 			}
-			const float backOff = (memberIdx == 0) ? 4.5f : 3.5f;
-			const float sideOff = (memberIdx == 0) ? 0.0f : ((memberIdx % 2 == 1) ? -3.5f : 3.5f);
+			const float backOff = (memberIdx == 0) ? 0.45f : 0.35f;
+			const float sideOff = (memberIdx == 0) ? 0.0f : ((memberIdx % 2 == 1) ? -0.35f : 0.35f);
 			followFormationPos = playerPos - playerFwd * backOff + playerRight * sideOff;
 
 			Vec3 toPlayer = playerPos - myPos;
@@ -6134,7 +6134,8 @@ void CPlayer::UpdateServerAI(float frameTime)
 
 				const int slotIdx = GetSquadMemberSlot(*pSquad, myId);
 				const float sideSign = (slotIdx % 2 == 1) ? -1.0f : 1.0f;
-				squadFormationPos = squadLeaderPos - leaderFwd * 3.5f + leaderRight * (4.5f * sideSign);
+				// Keep wingmen within 0.5m of squad leader (sqrt(0.35^2 + 0.35^2) ~ 0.495m)
+				squadFormationPos = squadLeaderPos - leaderFwd * 0.35f + leaderRight * (0.35f * sideSign);
 
 				Vec3 toSlot = squadFormationPos - myPos;
 				toSlot.z = 0.0f;
@@ -6286,15 +6287,15 @@ void CPlayer::UpdateServerAI(float frameTime)
 	if (m_aiEscapeTimer > 0.0f)
 		m_aiEscapeTimer -= frameTime;
 
-	const bool followingPlayerTethered = (pFollowPlayer && distToFollowPlayer > 22.0f);
-	const bool wingmanTethered = (!pFollowPlayer && !isSquadLeader && pSquadLeader && distToSquadLeader > 26.0f);
+	const bool followingPlayerTethered = (pFollowPlayer && distToFollowPlayer > 0.5f);
+	const bool wingmanTethered = (!pFollowPlayer && !isSquadLeader && pSquadLeader && distToSquadLeader > 0.5f);
 	const bool wingmanHolding = (!pFollowPlayer && !isSquadLeader && pSquadLeader);
 
 	if (followingPlayerTethered)
 	{
-		// Catch up to the followed friendly player (still fires at enemies in LOS)
-		followPathTo(followFormationPos, 3.0f, true);
-		wantSprint = true;
+		// Stay within 0.5m of the followed friendly player (still fires at enemies in LOS)
+		followPathTo(followFormationPos, 0.25f, distToFollowPlayer > 6.0f);
+		wantSprint = (distToFollowPlayer > 6.0f);
 		if (pTargetActor && hasLOS)
 		{
 			targetAimPos = pTargetActor->GetEntity()->GetWorldPos() + Vec3(0.0f, 0.0f, 1.2f);
@@ -6307,9 +6308,9 @@ void CPlayer::UpdateServerAI(float frameTime)
 	}
 	else if (wingmanTethered)
 	{
-		// Rejoin squad leader immediately when drifted too far apart (still fires if enemy is in LOS)
-		followPathTo(squadFormationPos, 3.0f, true);
-		wantSprint = true;
+		// Stay within 0.5m of squad leader (still fires if enemy is in LOS)
+		followPathTo(squadFormationPos, 0.25f, distToSquadLeader > 6.0f);
+		wantSprint = (distToSquadLeader > 6.0f);
 		if (pTargetActor && hasLOS)
 		{
 			targetAimPos = pTargetActor->GetEntity()->GetWorldPos() + Vec3(0.0f, 0.0f, 1.2f);
@@ -6349,7 +6350,7 @@ void CPlayer::UpdateServerAI(float frameTime)
 	}
 	else if (pFollowPlayer)
 	{
-		if (!followPathTo(followFormationPos, 3.0f, distToFollowPlayer > 14.0f))
+		if (!followPathTo(followFormationPos, 0.25f, distToFollowPlayer > 6.0f))
 		{
 			const float angle = m_aiStrafeTimer * 1.2f;
 			const Vec3 scanDir(cosf(angle), sinf(angle), 0.0f);
@@ -6359,7 +6360,7 @@ void CPlayer::UpdateServerAI(float frameTime)
 	}
 	else if (wingmanHolding)
 	{
-		if (!followPathTo(squadFormationPos, 3.0f, distToSquadSlot > 18.0f))
+		if (!followPathTo(squadFormationPos, 0.25f, distToSquadSlot > 6.0f))
 		{
 			const float angle = m_aiStrafeTimer * 1.2f;
 			const Vec3 scanDir(cosf(angle), sinf(angle), 0.0f);
