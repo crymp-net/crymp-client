@@ -812,4 +812,4 @@ AddChatCommand("ai",function(self,player,msg,team)
 	else
 		Chat:SendToTarget(nil, player, "Spawned Grunt");
 	end
-end,{INT},{},"Spawns an AI Grunt in front of you (optional team: 1 or 2)");
+end,{INT},{AdminOnly=true;},"Spawns an AI Grunt in front of you (optional team: 1 or 2)");
