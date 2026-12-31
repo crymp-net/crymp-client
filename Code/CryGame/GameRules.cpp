@@ -1093,6 +1093,8 @@ void CGameRules::RevivePlayer(CActor* pActor, const Vec3& pos, const Ang3& angle
 	int health = 100;
 	if (!gEnv->bMultiplayer && pActor->IsClient())
 		health = g_pGameCVars->g_playerHealthValue;
+	else if (!pActor->IsPlayer() && pActor->GetMaxHealth() > 0 && g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+		health = pActor->GetMaxHealth();
 	pActor->SetMaxHealth(health);
 
 	if (!m_pGameFramework->IsChannelOnHold(pActor->GetChannelId()))

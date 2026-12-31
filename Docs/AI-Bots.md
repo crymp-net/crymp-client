@@ -143,7 +143,7 @@ Handled by `SafeWriting:UpdateFillWithAI(mapChanged)` (runs every `1.0s` from `O
   - `8+` real players → `0` bots
   - Real player leaves or switches teams → bot is spawned back on the next tick
 - Non-team modes apply the same rule across `sv_maxplayers`: `targetBots = math.max(0, math.floor(maxPlayers * 0.5) - realCount)`.
-- Dead bots remain as ragdolls for `4.0s` before removal and replacement at a random team-owned bunker/factory or base (`FindAISpawnPos` + spiral outdoor validator `ResolveOutdoorSpawnPos`).
+- Dead bots stay as ragdolls and are **revived in place** (instead of being removed and respawned) via `SafeWriting:ReviveAIBot` → `g_gameRules.game:RevivePlayer` on the PowerStruggle revive cycle (`GetRemainingReviveCycleTime() <= 1.0` after at least `2.5s` dead, or `4.0s` in other modes). This preserves each bot's name, skin, entity ID, and scoreboard K/D while respawning it outdoors at a random team-owned bunker/factory or base (`FindAISpawnPos`).
 - Setting `FillWithAI = false` at runtime removes all managed bots.
 
 ---
@@ -178,7 +178,7 @@ Implemented in `CPlayer::UpdateServerAI` (`Code/CryGame/Actors/Player/Player.cpp
 
 - **Network sync:** `CPlayer::Update` creates `CNetPlayerInput` on remote clients for non-players; the server calls `BuildAISerializedInput` / `NetSerialize` and marks `IPlayerInput::INPUT_ASPECT` dirty. `WeaponClientServer.cpp` broadcasts AI weapon events with `eRMI_ToRemoteClients`.
 - **Damage & crashes:**
-  - `SafeWritingGameRules.lua` overrides `GetDamageTable` to `self.DamagePlayerToPlayer` and sets `hit.damage = 0` (early return) when a `Grunt` shoots a same-team `Grunt`.
+  - `SafeWritingGameRules.lua` overrides `GetDamageTable` to `self.DamagePlayerToPlayer`, sets `hit.damage = 0` (early return) when a `Grunt` shoots a same-team `Grunt`, and fires the `OnAIKill` SafeWriting plugin event (`MakePluginEvent("OnAIKill", hit)`) whenever a `Grunt` is killed (by a player, another AI bot, or any other damage source).
   - `InstantAction.lua` aliases `DamagePlayerToAI`, `DamageAIToPlayer`, and `DamageAIToAI` to `DamagePlayerToPlayer`.
   - `ShotValidator.cpp` bypasses validation for `channelId == 0` and guards `m_pendinghits.end()`.
   - `PlayerMovement.cpp` guards `pSuit` before `pSuit->GetMode()`.

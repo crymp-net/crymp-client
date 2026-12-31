@@ -1007,9 +1007,15 @@ if not SafeWritingGameRules.UpdatePings then
 				target.actor:SetHealth(0);
 				target:HealthChanged();
 				self:ProcessDeath(hit);
+				if (target.class == "Grunt") then
+					MakePluginEvent("OnAIKill", hit);
+				end
 			elseif (target.Server.OnHit(target, hit)) then
 				if (target.actor and self.ProcessDeath) then
 					self:ProcessDeath(hit);
+				end
+				if (target.class == "Grunt") then
+					MakePluginEvent("OnAIKill", hit);
 				end
 				deadly = true;
 			end

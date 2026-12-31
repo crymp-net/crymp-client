@@ -122,7 +122,7 @@ Script.LoadScript(SAFEWRITING_ROOTDIR:gsub("%\\", "/") .. "/SafeWritingUTF8.lua"
 Script.LoadScript(SAFEWRITING_ROOTDIR:gsub("%\\", "/") .. "/SafeWritingUpdater.lua", 1, 1)
 
 SafeWriting.FuncContainer = SafeWriting.FuncContainer or FunctionsContainer:Create()
-SafeWriting.FuncContainer:AddCategs({"OnTimerTick", "PrepareAll", "CheckPlayer", "OnKill", "ProcessBulletDamage",
+SafeWriting.FuncContainer:AddCategs({"OnTimerTick", "PrepareAll", "CheckPlayer", "OnKill", "OnAIKill", "ProcessBulletDamage",
 									 "OnClientConnect", "OnClientDisconnect", "OnChangeSpectatorMode", "OnPlayerRevive",
 									 "OnActorHit", "OnItemPickedUp", "OnItemDropped", "EquipPlayer", "CanEnterVehicle",
 									 "OnRename", "OnLeaveVehicleSeat", "UpdatePlayer", "OnEnterBuyZone",
@@ -631,6 +631,34 @@ function SafeWriting:RemoveAIBot(botId)
 	end
 end
 
+function SafeWriting:ReviveAIBot(botId, teamId)
+	local ent = botId and System.GetEntity(botId)
+	if not ent or not ent.actor or not g_gameRules or not g_gameRules.game then
+		return false
+	end
+
+	local pos = self:FindAISpawnPos(teamId)
+	if not pos then
+		return false
+	end
+
+	local angles = { x = 0, y = 0, z = math.random() * 6.2831853 }
+	g_gameRules.game:RevivePlayer(botId, pos, angles, teamId, true)
+
+	local weaponClass = (teamId == 2) and "SCAR" or "FY71"
+	ItemSystem.GiveItem(weaponClass, botId, false)
+	if ent.actor.SelectItemByName then
+		ent.actor:SelectItemByName(weaponClass)
+	end
+	if ent.TriggerEvent then
+		ent:TriggerEvent(AIEVENT_ENABLE)
+	end
+	if (teamId == 1 or teamId == 2) and AI and AI.ChangeParameter then
+		AI.ChangeParameter(botId, AIPARAM_SPECIES, teamId)
+	end
+	return true
+end
+
 function SafeWriting:UpdateFillWithAI(mapChanged)
 	self.ManagedAIBots = self.ManagedAIBots or {}
 
@@ -666,7 +694,10 @@ function SafeWriting:UpdateFillWithAI(mapChanged)
 		return
 	end
 
-	-- Prune invalid bots and remove dead bots after a short ragdoll delay
+	-- Prune invalid bots and revive dead bots with the revive cycle (preserving name, skin, and K/D)
+	local isPS = g_gameRules.class == "PowerStruggle" and g_gameRules.game.GetRemainingReviveCycleTime ~= nil
+	local reviveRemaining = isPS and (g_gameRules.game:GetRemainingReviveCycleTime() or 0) or 0
+
 	for botId, info in pairs(self.ManagedAIBots) do
 		local ent = System.GetEntity(botId)
 		if not ent then
@@ -676,8 +707,17 @@ function SafeWriting:UpdateFillWithAI(mapChanged)
 			if health <= 0 then
 				if not info.deadAt then
 					info.deadAt = _time
-				elseif _time - info.deadAt >= 4.0 then
-					self:RemoveAIBot(botId)
+				else
+					local deadTime = _time - info.deadAt
+					local readyToRevive
+					if isPS then
+						readyToRevive = (deadTime >= 2.5 and reviveRemaining <= 1.0)
+					else
+						readyToRevive = (deadTime >= 4.0)
+					end
+					if readyToRevive and self:ReviveAIBot(botId, info.team) then
+						info.deadAt = nil
+					end
 				end
 			else
 				info.deadAt = nil
