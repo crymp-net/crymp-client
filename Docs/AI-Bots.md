@@ -24,6 +24,91 @@ If `<level>/net<mission>.bai` does not exist yet, it automatically runs Sandbox'
 
 ---
 
+## Spawning a Bot in Pure CryEngine Lua
+
+On the server (with `mp_crymp >= 2` and `sv_AISystem 1`), you can spawn an AI Grunt using only standard CryEngine / CryAction Lua APIs without any SafeWriting helpers:
+
+```lua
+--- Spawn an AI Grunt on the given team (1 = NK, 2 = US, 0 = none).
+-- @param teamId number Team ID (1, 2, or 0)
+-- @param pos table World position { x = ..., y = ..., z = ... }
+-- @param dir table|nil Optional facing direction { x = ..., y = ..., z = ... }
+-- @param name string|nil Optional entity name (shown on HUD/scoreboard)
+-- @param model string|nil Optional .cdf skin path (replicated to clients)
+-- @return table|nil Spawned Grunt entity
+function SpawnAIGrunt(teamId, pos, dir, name, model)
+    local props = {
+        equip_EquipmentPack = "NK_Rifle",
+        bAutoGenAIHidePts = 0,
+    }
+    if model then
+        props.fileModel = model
+    end
+
+    local orientation = dir
+        and { x = -dir.x, y = -dir.y, z = 0 }
+        or  { x = 0, y = 1, z = 0 }
+
+    local bot = System.SpawnEntity({
+        class = "Grunt",
+        position = pos,
+        orientation = orientation,
+        name = name or "AI_Grunt",
+        properties = props,
+    })
+    if not bot then
+        return nil
+    end
+
+    -- Give and select a primary weapon
+    local weaponClass = (teamId == 2) and "SCAR" or "FY71"
+    ItemSystem.GiveItem(weaponClass, bot.id, false)
+    if bot.actor and bot.actor.SelectItemByName then
+        bot.actor:SelectItemByName(weaponClass)
+    end
+
+    -- Enable AI on the entity
+    if bot.TriggerEvent then
+        bot:TriggerEvent(AIEVENT_ENABLE)
+    end
+
+    -- Assign team and sync AI species (keeps friendly turrets/AI aligned)
+    if teamId == 1 or teamId == 2 then
+        g_gameRules.game:SetTeam(teamId, bot.id)
+        if AI and AI.ChangeParameter then
+            AI.ChangeParameter(bot.id, AIPARAM_SPECIES, teamId)
+        end
+    end
+
+    return bot
+end
+
+-- Example: spawn a US bot with a custom skin 5m ahead of a player
+local pos = player:GetWorldPos()
+local dir = player:GetDirectionVector(1)
+pos.x = pos.x + dir.x * 5.0
+pos.y = pos.y + dir.y * 5.0
+
+local bot = SpawnAIGrunt(
+    2,
+    pos,
+    dir,
+    "Neon",
+    "Objects/Characters/Human/US/Marine/marine_caucasian_05.cdf"
+)
+
+-- Later, to remove the bot:
+-- if bot then System.RemoveEntity(bot.id) end
+```
+
+Notes:
+- **Spawning outdoors:** If spawning near buildings or interiors, ensure `pos` has clear sky overhead and horizontal clearance around it so the bot doesn't start wedged inside geometry.
+- **Friendly fire:** Zero friendly-fire damage between same-team `Grunt` entities is handled in `SafeWritingGameRules.lua`; if you run without SafeWriting, replicate that check in your own `Server.OnHit`.
+- **Objective capture:** PowerStruggle objective capture for Grunts is currently driven by SafeWriting's `UpdateAIObjectiveCapture` (and `LevelDesigner.lua` for LD bunkers).
+- **Network replication:** Setting `properties.fileModel` before spawn replicates to all clients via `CActor::GetSpawnInfo()` / `SerializeSpawnInfo()`. `SetTeam` replicates team ownership via `NetSetTeamId`.
+
+---
+
 ## SafeWriting Settings & Commands
 
 Configured in `SSMs/SafeWriting/CryMP-Server/Settings/Settings.lua`:
