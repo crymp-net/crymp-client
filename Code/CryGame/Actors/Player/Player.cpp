@@ -5425,6 +5425,10 @@ namespace
 		ESquadRole role;
 		EntityId objectiveId;
 		EntityId followPlayerId;
+		Vec3 followGoalPos;
+		bool hasFollowGoal;
+		float followExpireTime;
+		float followCooldownUntil;
 		float roleExpireTime;
 		int orderEpoch;
 	};
@@ -5538,6 +5542,10 @@ namespace
 		newSq.role = eSR_Capture;
 		newSq.objectiveId = 0;
 		newSq.followPlayerId = 0;
+		newSq.followGoalPos.zero();
+		newSq.hasFollowGoal = false;
+		newSq.followExpireTime = 0.0f;
+		newSq.followCooldownUntil = 0.0f;
 		newSq.roleExpireTime = 0.0f;
 		newSq.orderEpoch = 0;
 		g_aiSquads.push_back(newSq);
@@ -6025,34 +6033,34 @@ void CPlayer::UpdateServerAI(float frameTime)
 	const bool isSquadLeader = (!pSquad || pSquad->leaderId == myId);
 	ESquadRole squadRole = pSquad ? pSquad->role : eSR_Capture;
 	CActor* pSquadLeader = nullptr;
-	CActor* pFollowPlayer = nullptr;
+	bool hasFollowGoal = false;
 	Vec3 squadLeaderPos = myPos;
 	Vec3 squadFormationPos = myPos;
 	float distToSquadSlot = 0.0f;
 	float distToSquadLeader = 0.0f;
-	float distToFollowPlayer = 0.0f;
+	float distToFollowGoal = 0.0f;
 	Vec3 followFormationPos = myPos;
 
 	if (pSquad)
 	{
-		// Validate currently followed friendly player (must stay alive and on the same team)
-		if (pSquad->followPlayerId != 0)
+		// Expire or complete the active 20m walk-toward-player order
+		if (pSquad->hasFollowGoal)
 		{
-			IActor* pAct = m_pGameFramework->GetIActorSystem()->GetActor(pSquad->followPlayerId);
-			CActor* pCand = pAct ? static_cast<CActor*>(pAct) : nullptr;
-			const bool validFriendly = pCand && pCand->IsPlayer() && pCand->GetHealth() > 0 &&
-				!pCand->GetEntity()->IsHidden() && pCand->GetSpectatorMode() == CActor::eASM_None &&
-				pGameRules->GetTeam(pSquad->followPlayerId) == myTeam;
-			if (!validFriendly)
+			Vec3 toGoal = pSquad->followGoalPos - myPos;
+			toGoal.z = 0.0f;
+			const bool leaderArrived = isSquadLeader && toGoal.len2() <= 2.2f * 2.2f;
+			if (leaderArrived || nowTime >= pSquad->followExpireTime)
+			{
+				pSquad->hasFollowGoal = false;
 				pSquad->followPlayerId = 0;
-			else
-				pFollowPlayer = pCand;
+				pSquad->followCooldownUntil = nowTime + 10.0f;
+			}
 		}
 
-		// If not following a player, acquire any visible same-team real player within 20m
-		if (!pFollowPlayer && myTeam > 0)
+		// If not currently walking toward a player (and off cooldown), spot any visible same-team player within 25m
+		if (!pSquad->hasFollowGoal && nowTime >= pSquad->followCooldownUntil && myTeam > 0)
 		{
-			float bestPlayerDistSq = 20.0f * 20.0f;
+			float bestPlayerDistSq = 25.0f * 25.0f;
 			EntityId bestPlayerId = 0;
 			CActor* pBestPlayer = nullptr;
 
@@ -6071,7 +6079,7 @@ void CPlayer::UpdateServerAI(float frameTime)
 				if (distSq > bestPlayerDistSq)
 					continue;
 
-				if (checkLOS(pOther, 20.0f))
+				if (checkLOS(pOther, 25.0f))
 				{
 					bestPlayerDistSq = distSq;
 					bestPlayerId = pOther->GetEntityId();
@@ -6081,23 +6089,36 @@ void CPlayer::UpdateServerAI(float frameTime)
 
 			if (pBestPlayer)
 			{
-				pSquad->followPlayerId = bestPlayerId;
-				pFollowPlayer = pBestPlayer;
+				IVehicle* pPVeh = pBestPlayer->GetLinkedVehicle();
+				const Vec3 pPos = pPVeh ? pPVeh->GetEntity()->GetWorldPos() : pBestPlayer->GetEntity()->GetWorldPos();
+				Vec3 toP = pPos - myPos;
+				toP.z = 0.0f;
+				const float d = toP.GetLength();
+				// Walk up to 20m toward the spotted player (never closer than ~1.8m)
+				const float walkDist = min(20.0f, max(0.0f, d - 1.8f));
+				if (walkDist > 0.5f && d > 0.01f)
+				{
+					pSquad->followGoalPos = myPos + (toP / d) * walkDist;
+					pSquad->hasFollowGoal = true;
+					pSquad->followPlayerId = bestPlayerId;
+					pSquad->followExpireTime = nowTime + 12.0f;
+				}
+				else
+				{
+					pSquad->followCooldownUntil = nowTime + 10.0f;
+				}
 			}
 		}
 
-		if (pFollowPlayer)
+		if (pSquad->hasFollowGoal)
 		{
-			IVehicle* pPVeh = pFollowPlayer->GetLinkedVehicle();
-			const Vec3 playerPos = pPVeh ? pPVeh->GetEntity()->GetWorldPos() : pFollowPlayer->GetEntity()->GetWorldPos();
-			Vec3 playerFwd = pPVeh
-				? pPVeh->GetEntity()->GetWorldTM().GetColumn(1)
-				: pFollowPlayer->GetEntity()->GetWorldTM().GetColumn(1);
-			playerFwd.z = 0.0f;
-			playerFwd.NormalizeSafe(Vec3(0.0f, 1.0f, 0.0f));
-			const Vec3 playerRight(playerFwd.y, -playerFwd.x, 0.0f);
+			hasFollowGoal = true;
+			Vec3 dirToGoal = pSquad->followGoalPos - myPos;
+			dirToGoal.z = 0.0f;
+			dirToGoal.NormalizeSafe(m_baseQuat.GetColumn1());
+			const Vec3 rightDir(dirToGoal.y, -dirToGoal.x, 0.0f);
 
-			// Keep the 3 squad members within 0.5m of the followed player (sqrt(0.35^2 + 0.35^2) ~ 0.495m)
+			// Spread squad members with at least 1.5m spacing around the goal point
 			int memberIdx = 0;
 			for (size_t i = 0; i < pSquad->members.size(); ++i)
 			{
@@ -6107,13 +6128,13 @@ void CPlayer::UpdateServerAI(float frameTime)
 					break;
 				}
 			}
-			const float backOff = (memberIdx == 0) ? 0.45f : 0.35f;
-			const float sideOff = (memberIdx == 0) ? 0.0f : ((memberIdx % 2 == 1) ? -0.35f : 0.35f);
-			followFormationPos = playerPos - playerFwd * backOff + playerRight * sideOff;
+			const float backOff = (memberIdx == 0) ? 0.0f : 2.0f;
+			const float sideOff = (memberIdx == 0) ? 0.0f : ((memberIdx % 2 == 1) ? -2.0f : 2.0f);
+			followFormationPos = pSquad->followGoalPos - dirToGoal * backOff + rightDir * sideOff;
 
-			Vec3 toPlayer = playerPos - myPos;
-			toPlayer.z = 0.0f;
-			distToFollowPlayer = toPlayer.GetLength();
+			Vec3 toSlot = followFormationPos - myPos;
+			toSlot.z = 0.0f;
+			distToFollowGoal = toSlot.GetLength();
 		}
 
 		if (isSquadLeader)
@@ -6134,8 +6155,8 @@ void CPlayer::UpdateServerAI(float frameTime)
 
 				const int slotIdx = GetSquadMemberSlot(*pSquad, myId);
 				const float sideSign = (slotIdx % 2 == 1) ? -1.0f : 1.0f;
-				// Keep wingmen within 0.5m of squad leader (sqrt(0.35^2 + 0.35^2) ~ 0.495m)
-				squadFormationPos = squadLeaderPos - leaderFwd * 0.35f + leaderRight * (0.35f * sideSign);
+				// Keep wingmen comfortably spaced (>= 1.5m from leader and each other)
+				squadFormationPos = squadLeaderPos - leaderFwd * 2.0f + leaderRight * (1.8f * sideSign);
 
 				Vec3 toSlot = squadFormationPos - myPos;
 				toSlot.z = 0.0f;
@@ -6287,30 +6308,19 @@ void CPlayer::UpdateServerAI(float frameTime)
 	if (m_aiEscapeTimer > 0.0f)
 		m_aiEscapeTimer -= frameTime;
 
-	const bool followingPlayerTethered = (pFollowPlayer && distToFollowPlayer > 0.5f);
-	const bool wingmanTethered = (!pFollowPlayer && !isSquadLeader && pSquadLeader && distToSquadLeader > 0.5f);
-	const bool wingmanHolding = (!pFollowPlayer && !isSquadLeader && pSquadLeader);
+	const bool wingmanTethered = (!hasFollowGoal && !isSquadLeader && pSquadLeader && distToSquadLeader > 16.0f);
+	const bool wingmanHolding = (!hasFollowGoal && !isSquadLeader && pSquadLeader);
 
-	if (followingPlayerTethered)
+	if (hasFollowGoal && (!pTargetActor || !hasLOS))
 	{
-		// Stay within 0.5m of the followed friendly player (still fires at enemies in LOS)
-		followPathTo(followFormationPos, 0.25f, distToFollowPlayer > 6.0f);
-		wantSprint = (distToFollowPlayer > 6.0f);
-		if (pTargetActor && hasLOS)
-		{
-			targetAimPos = pTargetActor->GetEntity()->GetWorldPos() + Vec3(0.0f, 0.0f, 1.2f);
-			Vec3 toEnemy = targetAimPos - myPos;
-			toEnemy.z = 0.0f;
-			targetDist = toEnemy.GetLength();
-			lookPos = targetAimPos;
-			aimPos = targetAimPos;
-		}
+		// Walk 20m toward the spotted friendly player (still keeps >= 1.5m separation)
+		followPathTo(followFormationPos, 1.6f, distToFollowGoal > 12.0f);
 	}
 	else if (wingmanTethered)
 	{
-		// Stay within 0.5m of squad leader (still fires if enemy is in LOS)
-		followPathTo(squadFormationPos, 0.25f, distToSquadLeader > 6.0f);
-		wantSprint = (distToSquadLeader > 6.0f);
+		// Rejoin squad leader when drifted too far apart (still fires if enemy is in LOS)
+		followPathTo(squadFormationPos, 1.8f, distToSquadLeader > 10.0f);
+		wantSprint = (distToSquadLeader > 10.0f);
 		if (pTargetActor && hasLOS)
 		{
 			targetAimPos = pTargetActor->GetEntity()->GetWorldPos() + Vec3(0.0f, 0.0f, 1.2f);
@@ -6348,19 +6358,9 @@ void CPlayer::UpdateServerAI(float frameTime)
 		lookPos = targetAimPos;
 		aimPos = targetAimPos;
 	}
-	else if (pFollowPlayer)
-	{
-		if (!followPathTo(followFormationPos, 0.25f, distToFollowPlayer > 6.0f))
-		{
-			const float angle = m_aiStrafeTimer * 1.2f;
-			const Vec3 scanDir(cosf(angle), sinf(angle), 0.0f);
-			lookPos = eyePos + scanDir * 15.0f;
-			aimPos = lookPos;
-		}
-	}
 	else if (wingmanHolding)
 	{
-		if (!followPathTo(squadFormationPos, 0.25f, distToSquadSlot > 6.0f))
+		if (!followPathTo(squadFormationPos, 1.8f, distToSquadSlot > 10.0f))
 		{
 			const float angle = m_aiStrafeTimer * 1.2f;
 			const Vec3 scanDir(cosf(angle), sinf(angle), 0.0f);
@@ -6392,6 +6392,58 @@ void CPlayer::UpdateServerAI(float frameTime)
 
 	// Avoid walking into enemy AutoTurret kill zones
 	moveDir = ApplyTurretAvoidance(myPos, moveDir, myTeam);
+
+	// Enforce minimum 1.5m separation from all other living bots and players
+	{
+		const float kMinActorDist = 1.5f;
+		Vec3 sepVec(0.0f, 0.0f, 0.0f);
+		bool tooClose = false;
+		IActorIteratorPtr sepIt = m_pGameFramework->GetIActorSystem()->CreateActorIterator();
+		while (IActor* pAct = sepIt->Next())
+		{
+			CActor* pOther = static_cast<CActor*>(pAct);
+			if (!pOther || pOther == this || pOther->GetHealth() <= 0)
+				continue;
+			if (pOther->GetEntity()->IsHidden() || pOther->GetSpectatorMode() != CActor::eASM_None)
+				continue;
+
+			Vec3 away = myPos - pOther->GetEntity()->GetWorldPos();
+			away.z = 0.0f;
+			const float distSq = away.len2();
+			if (distSq < kMinActorDist * kMinActorDist)
+			{
+				const float dist = sqrtf(distSq);
+				if (dist > 0.01f)
+					away /= dist;
+				else
+					away.Set(static_cast<float>((myId % 2 == 0) ? 1 : -1), 0.0f, 0.0f);
+
+				sepVec += away * (1.0f + (kMinActorDist - dist) / kMinActorDist);
+				tooClose = true;
+			}
+			else if (distSq < (kMinActorDist + 0.35f) * (kMinActorDist + 0.35f) && moveDir.len2() > 0.01f)
+			{
+				const float dist = sqrtf(distSq);
+				away /= dist;
+				const float toward = moveDir.Dot(-away);
+				if (toward > 0.0f)
+					moveDir += away * toward;
+			}
+		}
+
+		if (tooClose && sepVec.len2() > 0.001f)
+		{
+			sepVec.Normalize();
+			moveDir = (moveDir.len2() > 0.01f)
+				? (sepVec * 1.5f + moveDir * 0.5f).GetNormalizedSafe(sepVec)
+				: sepVec;
+			wantSprint = false;
+		}
+		else if (moveDir.len2() > 1.0f)
+		{
+			moveDir.Normalize();
+		}
+	}
 
 	// Local multi-height obstacle + wall-normal slide + steep-hill slope safety check
 	if (moveDir.len2() > 0.01f)
