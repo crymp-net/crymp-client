@@ -18,6 +18,7 @@
 # pragma once
 #endif
 
+#include <vector>
 #include "../Actor.h"
 #include "NanoSuit.h"
 #include "CryCommon/CryAction/IActionMapManager.h"
@@ -667,6 +668,8 @@ public:
 	bool	IsFiringProne() const;
 	virtual float GetFrozenAmount(bool stages = false) const;
 	IPlayerInput* GetPlayerInput() const { return m_pPlayerInput.get(); }
+	void BuildAISerializedInput(struct SSerializedPlayerInput& input);
+	void UpdateServerAI(float frameTime);
 
 	bool IsTimeDemo() const { return m_timedemo; }
 	void ForceFreeFall() { m_stats.inFreefall = 1; }
@@ -833,6 +836,30 @@ protected:
 	SPlayerParams		m_params;
 
 	std::unique_ptr<IPlayerInput> m_pPlayerInput;
+
+	// Server-side cached AI input state for network delta checks
+	uint8 m_lastAIStance;
+	uint8 m_lastAIActions;
+	Vec3 m_lastAIMove;
+	Vec3 m_lastAILook;
+
+	// Server-side autonomous AI controller state (used on MP maps without navmesh)
+	EntityId m_aiTargetId;
+	EntityId m_aiObjectiveId;
+	Vec3 m_aiLastPos;
+	float m_aiScanTimer;
+	float m_aiObjTimer;
+	float m_aiFireTimer;
+	float m_aiStrafeTimer;
+	float m_aiStuckTimer;
+	float m_aiPathTimer;
+	Vec3 m_aiPathGoal;
+	std::vector<Vec3> m_aiPath;
+	size_t m_aiPathIdx;
+	Vec3 m_aiEscapeDir;
+	float m_aiEscapeTimer;
+	float m_aiStrafeSign;
+	bool m_aiFiring;
 
 	// compatibility with old code: which actions are set
 	int m_actions;

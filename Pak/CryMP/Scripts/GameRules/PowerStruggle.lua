@@ -520,7 +520,10 @@ function PowerStruggle.Server:OnVehicleDestroyed(vehicleId)
 		if (zones[vehicleId]) then
 			local player=System.GetEntity(playerId);
 			if (player and player.actor) then
-				self.onClient:ClEnterBuyZone(player.actor:GetChannel(), vehicleId, false);
+				local channelId = player.actor:GetChannel();
+				if (channelId and channelId > 0) then
+					self.onClient:ClEnterBuyZone(channelId, vehicleId, false);
+				end
 			end
 			
 			zones[vehicleId]=nil;
@@ -531,7 +534,10 @@ function PowerStruggle.Server:OnVehicleDestroyed(vehicleId)
 		if (zones[vehicleId]) then
 			local player=System.GetEntity(playerId);
 			if (player and player.actor) then
-				self.onClient:ClEnterServiceZone(player.actor:GetChannel(), vehicleId, false);
+				local channelId = player.actor:GetChannel();
+				if (channelId and channelId > 0) then
+					self.onClient:ClEnterServiceZone(channelId, vehicleId, false);
+				end
 			end
 			
 			zones[vehicleId]=nil;
@@ -867,7 +873,10 @@ function PowerStruggle:ResetRevive(playerId, remove)
 	
 	local player = System.GetEntity(playerId);
 	if(player and player.actor) then
-		self.onClient:ClReviveCycle(player.actor:GetChannel(), false);
+		local channelId = player.actor:GetChannel();
+		if (channelId and channelId > 0) then
+			self.onClient:ClReviveCycle(channelId, false);
+		end
 	end
 end
 
@@ -917,7 +926,10 @@ function PowerStruggle:UpdateReviveQueue()
 				local player=System.GetEntity(playerId);
 				if (player and player.spawnGroupId and player.spawnGroupId~=NULL_ENTITY) then
 					if ((not revive.announced) and (not revive.overdue)) then
-						self.onClient:ClReviveCycle(player.actor:GetChannel(), true);
+						local channelId = player.actor:GetChannel();
+						if (channelId and channelId > 0) then
+							self.onClient:ClReviveCycle(channelId, true);
+						end
 						revive.announced=true;
 					end
 				elseif (revive.announced) then -- spawngroup got invalidated while spawn cycle was up,
@@ -1515,6 +1527,10 @@ end
 
 ----------------------------------------------------------------------------------------------------
 function PowerStruggle:OnTeamKill(targetId, shooterId)
+	local shooter = System.GetEntity(shooterId);
+	if (not shooter or not shooter.actor or (shooter.actor:GetChannel() or 0) <= 0) then
+		return;
+	end
 	local revive=self.reviveQueue[shooterId];
 	if (not revive) then
 		self:ResetRevive(shooterId);

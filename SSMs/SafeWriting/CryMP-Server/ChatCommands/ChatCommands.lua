@@ -794,3 +794,22 @@ AddChatCommand("tempbanid",function(self,player,msg,id,t,reason)
 	PermaBanPlayer(kplayer,reason or ("tempbanned by"..player:GetName()),player:GetName(),false,Time(t));
 	Chat:SendToTarget(nil,player,"Successfuly banned %s for %d hours for %s",name,t,reason or "no reason");
 end,{INT,TIME,TEXT},{AdminModOnly=true;});
+AddChatCommand("ai",function(self,player,msg,team)
+	local pos = Spawn:CalculatePosition(player, 5);
+	local terrainZ = System.GetTerrainElevation(pos);
+	if (pos.z < terrainZ) then
+		pos.z = terrainZ;
+	end
+	local dir = player:GetDirectionVector(1);
+	local teamId = tonumber(team);
+	local grunt = SafeWriting:SpawnAIBot(teamId, pos, dir);
+	if (not grunt) then
+		Chat:SendToTarget(nil, player, "Failed to spawn Grunt");
+		return;
+	end
+	if (teamId == 1 or teamId == 2) then
+		Chat:SendToTarget(nil, player, "Spawned Grunt (team %d)", teamId);
+	else
+		Chat:SendToTarget(nil, player, "Spawned Grunt");
+	end
+end,{INT},{},"Spawns an AI Grunt in front of you (optional team: 1 or 2)");

@@ -11,6 +11,7 @@
 
 *************************************************************************/
 #include "CryCommon/CrySystem/ISystem.h"
+#include "CryCommon/CryAISystem/IAgent.h"
 #include "ScriptBind_GameRules.h"
 #include "GameRules.h"
 #include "Game.h"
@@ -919,6 +920,9 @@ void CGameRules::OnRevive(CActor* pActor, const Vec3& pos, const Quat& rot, int 
 	if (g_pGame->GetHUD())
 		g_pGame->GetHUD()->ActorRevive(pActor);
 
+	if (gEnv->bServer && pActor && teamId > 0)
+		SyncAITeamSpecies(pActor->GetEntityId(), teamId);
+
 	ScriptHandle handle(pActor->GetEntityId());
 	Vec3 rotVec = Vec3(Ang3(rot));
 	CallScript(m_clientScript, "OnRevive", handle, pos, rotVec, teamId);
@@ -1757,6 +1761,30 @@ void CGameRules::GetTeamPlayers(int teamId, TPlayers& players)
 }
 
 //------------------------------------------------------------------------
+void CGameRules::SyncAITeamSpecies(EntityId id, int teamId)
+{
+	if (!gEnv->bServer || !gEnv->pAISystem || !id || g_pGameCVars->mp_crymp < 2)
+		return;
+
+	IEntity* pEntity = m_pEntitySystem ? m_pEntitySystem->GetEntity(id) : nullptr;
+	if (!pEntity)
+		return;
+
+	IAIObject* pAI = pEntity->GetAI();
+	if (!pAI)
+		return;
+
+	IAIActor* pAIActor = pAI->CastToIAIActor();
+	if (!pAIActor)
+		return;
+
+	AgentParameters params = pAIActor->GetParameters();
+	params.m_nSpecies = teamId;
+	params.m_bSpeciesHostility = true;
+	pAIActor->SetParameters(params);
+}
+
+//------------------------------------------------------------------------
 void CGameRules::SetTeam(int teamId, EntityId id)
 {
 	if (!gEnv->bServer)
@@ -1774,8 +1802,9 @@ void CGameRules::SetTeam(int teamId, EntityId id)
 		m_entityteams.erase(it);
 
 	IActor* pActor = m_pActorSystem->GetActor(id);
-	bool isplayer = pActor != 0;
-	if (isplayer && oldTeam)
+	const bool isActor = pActor != nullptr;
+	const bool isChannelPlayer = isActor && pActor->GetChannelId() != 0;
+	if (isChannelPlayer && oldTeam)
 	{
 		TPlayerTeamIdMap::iterator pit = m_playerteams.find(oldTeam);
 		assert(pit != m_playerteams.end());
@@ -1786,7 +1815,7 @@ void CGameRules::SetTeam(int teamId, EntityId id)
 	{
 		m_entityteams.insert(TEntityTeamIdMap::value_type(id, teamId));
 
-		if (isplayer)
+		if (isChannelPlayer)
 		{
 			TPlayerTeamIdMap::iterator pit = m_playerteams.find(teamId);
 			assert(pit != m_playerteams.end());
@@ -1796,7 +1825,7 @@ void CGameRules::SetTeam(int teamId, EntityId id)
 		}
 	}
 
-	if (isplayer)
+	if (isChannelPlayer)
 	{
 		ReconfigureVoiceGroups(id, oldTeam, teamId);
 
@@ -1815,6 +1844,11 @@ void CGameRules::SetTeam(int teamId, EntityId id)
 
 		if (pActor->IsClient())
 			m_pRadio->SetTeam(GetTeamName(teamId));
+	}
+
+	if (isActor && (teamId > 0 || isChannelPlayer))
+	{
+		SyncAITeamSpecies(id, teamId);
 	}
 
 	ScriptHandle handle(id);

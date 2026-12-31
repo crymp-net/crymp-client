@@ -604,7 +604,7 @@ void SCVars::InitCVars(IConsole* pConsole)
 	const int OPTIONAL_SYNC = 0;	
 
 
-	pConsole->Register("mp_crymp", &mp_crymp, 0, OPTIONAL_SYNC, "Enable high precision look direction serialization");
+	pConsole->Register("mp_crymp", &mp_crymp, 2, OPTIONAL_SYNC, "Enable CryMP extensions (1 = high precision look direction serialization, >= 2 = also enable AI synchronization)");
 	pConsole->Register("mp_circleJump", &mp_circleJump, 0.0f, OPTIONAL_SYNC, "Enable circle jumping as in 5767");
 	pConsole->Register("mp_wallJump", &mp_wallJump, 1.0f, OPTIONAL_SYNC, "WallJump multiplier");
 	pConsole->Register("mp_flyMode", &mp_flyMode, 0, OPTIONAL_SYNC, "Enable FlyMode", OnChangeFlyMode);

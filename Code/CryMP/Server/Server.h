@@ -5,13 +5,14 @@
 #include <string>
 
 #include "CryCommon/CryAction/IGameFramework.h"
+#include "CryCommon/CryAction/ILevelSystem.h"
 
 class CGame;
 class Executor;
 class HTTPClient;
 class ScriptBind_CPPAPI;
 
-class Server : public IGameFrameworkListener
+class Server : public IGameFrameworkListener, public ILevelSystemListener
 {
 public:
 	CGame *pGame = nullptr;
@@ -37,6 +38,13 @@ private:
 	void OnLoadGame(ILoadGame* loadGame) override;
 	void OnLevelEnd(const char* nextLevel) override;
 	void OnActionEvent(const SActionEvent& event) override;
+
+	// ILevelSystemListener
+	void OnLevelNotFound(const char* levelName) override;
+	void OnLoadingStart(ILevelInfo* pLevel) override;
+	void OnLoadingComplete(ILevel* pLevel) override;
+	void OnLoadingError(ILevelInfo* pLevel, const char* error) override;
+	void OnLoadingProgress(ILevelInfo* pLevel, int progressAmount) override;
 };
 
 ///////////////////////

@@ -412,7 +412,11 @@ function TeamInstantAction:ProcessScores(hit, tk)
 		h=1;
 	end
 
-	if (target.actor and target.actor:IsPlayer()) then
+	local allowAI = (tonumber(System.GetCVar("mp_crymp")) or 0) >= 2;
+	local targetIsScorer = target.actor and (target.actor:IsPlayer() or (allowAI and target.class == "Grunt"));
+	local shooterIsScorer = shooter and shooter.actor and (shooter.actor:IsPlayer() or (allowAI and shooter.class == "Grunt"));
+
+	if (targetIsScorer) then
 		local targetTeamId=self.game:GetTeam(target.id);
 		if (target == shooter) then	--selfkill -3
 			self:Award(target, 1, 0, 0, 0, 1);
@@ -422,7 +426,7 @@ function TeamInstantAction:ProcessScores(hit, tk)
 		end
 	end
 	
-	if (shooter and shooter.actor and shooter.actor:IsPlayer()) then
+	if (shooterIsScorer) then
 		local teamId=self.game:GetTeam(shooter.id);
 		if (target ~= shooter) then
 			if (not tk) then
@@ -875,7 +879,7 @@ function TeamInstantAction:IsTeamKill(target, shooter)
 
 	local tk=false;
 
-	if (shooter and shooter.actor and shooter.actor:IsPlayer() and
+	if (shooter and shooter.actor and (shooter.actor:IsPlayer() or (shooter.class == "Grunt" and (tonumber(System.GetCVar("mp_crymp")) or 0) >= 2)) and
 			target and target ~= shooter) then
 			
 			local team1=self.game:GetTeam(shooter.id);

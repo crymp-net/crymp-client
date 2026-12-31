@@ -480,6 +480,15 @@ if SafeWriting and AddChatCommand and Chat and Console and Msg then
 				for i,sp in pairs(bunkers) do
 					if sp.isLDCapturable then
 						local capts=System.GetEntitiesInSphereByClass(sp:GetWorldPos(),19,"Player");
+						local gcapts=System.GetEntitiesInSphereByClass(sp:GetWorldPos(),19,"Grunt");
+						if gcapts and #gcapts>0 then
+							capts = capts or {};
+							for _,g in ipairs(gcapts) do
+								if g and not g:IsDead() then
+									capts[#capts+1] = g;
+								end
+							end
+						end
 						if sp.underattack then
 							if not capts or (capts and #capts==0) then
 								sp.allClients:ClCancelUncapture();
@@ -513,11 +522,20 @@ if SafeWriting and AddChatCommand and Chat and Console and Msg then
 					local team=g_gameRules.game:GetTeam(player.id);
 					local spt=g_gameRules.game:GetTeam(sp.id);
 					local capts=System.GetEntitiesInSphereByClass(sp:GetWorldPos(),19,"Player");
+					local gcapts=System.GetEntitiesInSphereByClass(sp:GetWorldPos(),19,"Grunt");
+					if gcapts and #gcapts>0 then
+						capts = capts or {};
+						for _,g in ipairs(gcapts) do
+							if g and not g:IsDead() then
+								capts[#capts+1] = g;
+							end
+						end
+					end
 					local uscpts=0;
 					local nkcpts=0;
 					for i,v in pairs(capts) do
 						local tm=g_gameRules.game:GetTeam(v.id);
-						if v.host and not v:IsDead() then
+						if (v.host or v.class=="Grunt") and not v:IsDead() then
 							if tm==1 then nkcpts=nkcpts+1; elseif tm==2 then uscpts=uscpts+1; end
 						end
 					end
@@ -542,7 +560,7 @@ if SafeWriting and AddChatCommand and Chat and Console and Msg then
 									sp.lastcap=nil;
 									for i,v in pairs(capts) do
 										local tm=g_gameRules.game:GetTeam(v.id);
-										if tm==team and (not v:IsDead()) then
+										if v.host and tm==team and (not v:IsDead()) then
 											GivePoints(v,PowerStruggle.captureValue[1],PowerStruggle.cpList.CAPTURE)
 										end
 									end

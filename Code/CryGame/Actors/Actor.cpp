@@ -1321,6 +1321,10 @@ void CActor::SetStance(EStance desiredStance)
 //------------------------------------------------------
 IEntity* CActor::LinkToVehicle(EntityId vehicleId)
 {
+	// Prevent AI actors from entering/linking to vehicles in multiplayer
+	if (vehicleId != 0 && gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+		return nullptr;
+
 	// did this link actually change, or are we just re-linking?
 	bool changed = ((m_linkStats.linkID != vehicleId) || gEnv->pSystem->IsSerializingFile()) ? true : false;
 
@@ -2103,6 +2107,8 @@ void CActor::SetMaxHealth(int maxHealth)
 {
 	m_maxHealth = maxHealth;
 	SetHealth(maxHealth);
+	if (gEnv->bServer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_crymp >= 2 && GetGameObject())
+		GetGameObject()->ChangedNetworkState(eEA_GameServerStatic);
 }
 
 void CActor::Kill()
@@ -3585,6 +3591,21 @@ void CActor::SetMaterialRecursive(ICharacterInstance* charInst, bool undo, IMate
 void CActor::SerializeSpawnInfo(TSerialize ser)
 {
 	ser.Value("teamId", m_teamId, 'team');
+	if (g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+	{
+		bool hasAIModel = false;
+		ser.Value("hasAIModel", hasAIModel, 'bool');
+		if (hasAIModel)
+		{
+			string fileModel;
+			ser.Value("fileModel", fileModel);
+			if (ser.IsReading() && !fileModel.empty())
+			{
+				m_fileModel = fileModel.c_str();
+				m_currFileModel.clear();
+			}
+		}
+	}
 }
 
 void CActor::SerializeLevelToLevel(TSerialize& ser)
@@ -3604,9 +3625,19 @@ ISerializableInfoPtr CActor::GetSpawnInfo()
 	struct SInfo : public ISerializableInfo
 	{
 		int teamId;
+		bool hasAIModel;
+		string fileModel;
 		void SerializeWith(TSerialize ser)
 		{
 			ser.Value("teamId", teamId, 'team');
+			if (g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+			{
+				ser.Value("hasAIModel", hasAIModel, 'bool');
+				if (hasAIModel)
+				{
+					ser.Value("fileModel", fileModel);
+				}
+			}
 		}
 	};
 
@@ -3614,6 +3645,9 @@ ISerializableInfoPtr CActor::GetSpawnInfo()
 
 	CGameRules* pGameRules = g_pGame->GetGameRules();
 	p->teamId = pGameRules ? pGameRules->GetTeam(GetEntityId()) : 0;
+	p->hasAIModel = (g_pGameCVars && g_pGameCVars->mp_crymp >= 2 && GetGameObject() && !IsPlayer() && !m_fileModel.empty());
+	if (p->hasAIModel)
+		p->fileModel = m_fileModel.c_str();
 	return p;
 }
 
@@ -4615,7 +4649,8 @@ void CActor::CacheFileModels()
 		const char* model = nullptr;
 		properties->GetValue("fileModel", model);
 
-		m_fileModel = StringTools::SafeView(model);
+		if (gEnv->bServer || m_fileModel.empty() || !g_pGameCVars || g_pGameCVars->mp_crymp < 2)
+			m_fileModel = StringTools::SafeView(model);
 
 		// Handle model variations
 		int nModelVariations = 0;

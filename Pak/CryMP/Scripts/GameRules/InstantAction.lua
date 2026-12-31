@@ -60,6 +60,10 @@ InstantAction.DamagePlayerToPlayer =
 	assist_min= 0.8,
 };
 
+InstantAction.DamagePlayerToAI = InstantAction.DamagePlayerToPlayer;
+InstantAction.DamageAIToPlayer = InstantAction.DamagePlayerToPlayer;
+InstantAction.DamageAIToAI = InstantAction.DamagePlayerToPlayer;
+
 InstantAction.SoundAlert=
 {
 	Radio=
@@ -1228,11 +1232,14 @@ function InstantAction:ProcessScores(hit)
 		h=1;
 	end
 	
-	if (target.actor and target.actor:IsPlayer()) then
+	local targetIsScorer = target.actor and (target.actor:IsPlayer() or (target.class == "Grunt" and (tonumber(System.GetCVar("mp_crymp")) or 0) >= 2));
+	local shooterIsScorer = shooter and shooter.actor and (shooter.actor:IsPlayer() or (shooter.class == "Grunt" and (tonumber(System.GetCVar("mp_crymp")) or 0) >= 2));
+
+	if (targetIsScorer) then
 		self:Award(target, 1, 0, 0);
 	end
 	
-	if (shooter and shooter.actor and shooter.actor:IsPlayer()) then
+	if (shooterIsScorer) then
 		if (target ~= shooter) then
 			self:Award(shooter, 0, 1, h);
 		else

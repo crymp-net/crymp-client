@@ -961,7 +961,7 @@ if not SafeWritingGameRules.UpdatePings then
 			end
 			hit.damage = math.floor(0.5 +
 										self:CalcDamage(material_type, hit.damage,
-					self:GetDamageTable(hit.shooter, hit.target), hit.assistance));
+					self:GetDamageTable(hit.shooter, hit.target) or self.DamagePlayerToPlayer, hit.assistance));
 		end
 		if (self.game:IsFrozen(target.id)) then
 			if ((not target.CanShatter) or (tonumber(target:CanShatter()) ~= 0)) then
@@ -984,7 +984,7 @@ if not SafeWritingGameRules.UpdatePings then
 		if ((not dead) and target.Server and target.Server.OnHit) then
 			if (headshot) then
 				if (target.actor and target.actor:LooseHelmet(hit.dir, hit.pos, false)) then
-					if (not hit.weapon.weapon:IsZoomed()) then
+					if (not (hit.weapon and hit.weapon.weapon and hit.weapon.weapon:IsZoomed())) then
 						local health = target.actor:GetHealth();
 						if (health > 2) then
 							target.actor:SetHealth(health - 1);
@@ -1010,6 +1010,10 @@ if not SafeWritingGameRules.UpdatePings then
 				self:LogHit(hit, debugHits > 1, deadly);
 			end
 		end
+	end
+
+	SafeWritingGameRules.GetDamageTable = function(self, shooter, target)
+		return self.DamagePlayerToPlayer;
 	end
 
 	SafeWritingGameRules.GetDamageAbsorption = function(self, player, hit)

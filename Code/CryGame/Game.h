@@ -201,6 +201,8 @@ public:
 
   void ReloadFlashInstances();
 
+  static void EnsureAINavigationMesh(struct ILevel* pLevel);
+
 protected:
 	virtual void LoadActionMaps(const char* filename = "libs/config/defaultProfile.xml");
 

@@ -1652,15 +1652,16 @@ IMPLEMENT_RMI(CGameRules, ClSetTeam)
 		m_entityteams.erase(it);
 
 	CActor* pActor = static_cast<CActor*>(m_pActorSystem->GetActor(params.entityId));
-	const bool isplayer = pActor != nullptr;
-	if (isplayer && oldTeam)
+	const bool isActor = pActor != nullptr;
+	const bool isChannelPlayer = isActor && pActor->GetChannelId() != 0;
+	if (isChannelPlayer && oldTeam)
 	{
 		TPlayerTeamIdMap::iterator pit = m_playerteams.find(oldTeam);
 		assert(pit != m_playerteams.end());
 		stl::find_and_erase(pit->second, params.entityId);
 	}
 
-	if (isplayer)
+	if (isActor)
 	{
 		//CryMP: Update m_teamId so that SetActorModel uses latest info
 		pActor->NetSetTeamId(params.teamId);
@@ -1669,7 +1670,7 @@ IMPLEMENT_RMI(CGameRules, ClSetTeam)
 	if (params.teamId)
 	{
 		m_entityteams.insert(TEntityTeamIdMap::value_type(params.entityId, params.teamId));
-		if (isplayer)
+		if (isChannelPlayer)
 		{
 			TPlayerTeamIdMap::iterator pit = m_playerteams.find(params.teamId);
 			assert(pit != m_playerteams.end());
@@ -1677,7 +1678,7 @@ IMPLEMENT_RMI(CGameRules, ClSetTeam)
 		}
 	}
 
-	if (isplayer)
+	if (isChannelPlayer)
 	{
 		ReconfigureVoiceGroups(params.entityId, oldTeam, params.teamId);
 

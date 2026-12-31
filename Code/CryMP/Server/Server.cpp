@@ -37,6 +37,7 @@ void Server::Init(IGameFramework* pGameFramework)
 	this->pHttpClient = std::make_unique<HTTPClient>(*this->pExecutor);
 
 	pGameFramework->RegisterListener(this, "crymp-server", FRAMEWORKLISTENERPRIORITY_DEFAULT);
+	pGameFramework->GetILevelSystem()->AddListener(this);
 
 	bool hasPak = false;
 	const std::string serverPak(WinAPI::CmdLine::GetArgValue("-pak"));
@@ -149,4 +150,25 @@ void Server::OnActionEvent(const SActionEvent& event)
 void Server::HttpRequest(HTTPClientRequest&& request)
 {
 	pHttpClient->Request(std::move(request));
+}
+
+void Server::OnLevelNotFound(const char* levelName)
+{
+}
+
+void Server::OnLoadingStart(ILevelInfo* pLevel)
+{
+}
+
+void Server::OnLoadingComplete(ILevel* pLevel)
+{
+	CGame::EnsureAINavigationMesh(pLevel);
+}
+
+void Server::OnLoadingError(ILevelInfo* pLevel, const char* error)
+{
+}
+
+void Server::OnLoadingProgress(ILevelInfo* pLevel, int progressAmount)
+{
 }
