@@ -88,8 +88,9 @@ BAI.config = {
 	wingmanTetherDist         = 16.0,
 	wingmanSprintDist         = 10.0,
 
-	-- Combat
+	-- Combat & vision
 	maxSightRange             = 85.0,
+	visionFOV                 = 190.0, -- Full horizontal field of view in degrees (half-angle = 95 deg)
 	maxFireRange              = 75.0,
 	engageDistCapture         = 22.0,
 	engageDistOffensive       = 14.0,
@@ -1013,6 +1014,25 @@ function BAI:IsHostileActor(bot, myTeam, teamGame, other, mySquad)
 	return true
 end
 
+--- Returns true if `targetPos` lies within the bot's horizontal `config.visionFOV` cone.
+function BAI:IsInFOV(myPos, myFwd, targetPos)
+	local fov = self.config.visionFOV or 190.0
+	if fov >= 360.0 then
+		return true
+	end
+	local dirToTarget, dist = vecNorm2D(vecSub2D(targetPos, myPos))
+	if dist < 0.01 then
+		return true
+	end
+	local fwd2D = vecNorm2D(myFwd)
+	if vecLenSq2D(fwd2D) < 0.001 then
+		return true
+	end
+	local minDot = math.cos(math.rad(fov * 0.5))
+	local dot = fwd2D.x * dirToTarget.x + fwd2D.y * dirToTarget.y
+	return dot >= minDot
+end
+
 --- Gets or initializes persistent per-bot runtime planning state.
 function BAI:GetBotState(botId, myPos)
 	local st = self.botState[botId]
@@ -1100,7 +1120,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 					nearestEnemyDistSq = dSq
 					nearestEnemyPos = oPos
 				end
-				if dSq <= bestDistSq then
+				if dSq <= bestDistSq and self:IsInFOV(myPos, myFwd, oPos) then
 					local aimPt = { x = oPos.x, y = oPos.y, z = oPos.z + 1.2 }
 					if actor:HasAILOS(aimPt, self.config.maxSightRange, other.id) then
 						bestDistSq = dSq
@@ -1113,8 +1133,10 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 		end
 	else
 		local oPos = targetEnt:GetWorldPos()
-		local aimPt = { x = oPos.x, y = oPos.y, z = oPos.z + 1.2 }
-		hasLOS = actor:HasAILOS(aimPt, self.config.maxSightRange, targetEnt.id)
+		if self:IsInFOV(myPos, myFwd, oPos) then
+			local aimPt = { x = oPos.x, y = oPos.y, z = oPos.z + 1.2 }
+			hasLOS = actor:HasAILOS(aimPt, self.config.maxSightRange, targetEnt.id)
+		end
 		if not hasLOS then
 			st.targetId = nil
 			targetEnt = nil
@@ -1151,7 +1173,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 					and g_gameRules.game:GetTeam(other.id) == myTeam then
 					local oPos = other:GetWorldPos()
 					local dSq = vecDistSq2D(oPos, myPos)
-					if dSq <= bestPlDistSq then
+					if dSq <= bestPlDistSq and self:IsInFOV(myPos, myFwd, oPos) then
 						local aimPt = { x = oPos.x, y = oPos.y, z = oPos.z + 1.2 }
 						if actor:HasAILOS(aimPt, self.config.playerSpotRange, other.id) then
 							bestPlDistSq = dSq
