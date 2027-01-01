@@ -12,12 +12,17 @@
 --     * Physics/navmesh helpers exposed on `actor`:
 --         - actor:SetAIControl(moveDir, lookPos, aimPos, firePos, hasFireTarget, wantFire, wantSprint, wantJump)
 --         - actor:ClearAIControl()
---         - actor:FindAIPath(goalPos, teamId) -> { {x,y,z}, ... }
+--         - actor:FindAIPath(goalPos, teamId [, roadSpeed [, isVehicle]]) -> { {x,y,z}, ... }
 --         - actor:SteerAI(desiredDir, preferSign, probeDist) -> steerDir, blocked, wallNormal
 --         - actor:FindAIEscapeDir(preferredDir, preferSign) -> escapeDir
 --         - actor:ApplyAITurretAvoidance(moveDir, teamId) -> adjustedDir
 --         - actor:IsPointGuardedByEnemyTurret(pos, teamId) -> bool
 --         - actor:HasAILOS(targetPos, maxDist, targetId) -> bool
+--         - actor:SetAIAllowVehicles(allow)
+--         - actor:EnterAIVehicle(vehicleId, driverOnly) -> bool
+--         - actor:ExitAIVehicle(force) -> bool
+--         - actor:SetAIDriveControl(targetPos, desiredSpeed, wantExit)
+--         - actor:GetAIVehicleInfo(vehicleId) -> { isLand, isDestroyed, isFlipped, isLocked, teamId, driverId, hasFreeDriverSeat, hasFreePassengerSeat, speed } | nil
 --
 --   Lua (this file, AdditionalScripts/BAI.lua):
 --     * Auto-fill / 50% team cap / revive cycle / outdoor spawn resolver
@@ -73,12 +78,29 @@ BAI.config = {
 	turretHazardPenalty       = 90.0,  -- Penalty on objectives guarded by enemy AutoTurrets
 	squadSpreadPenalty        = 400.0, -- Penalty if another friendly squad targets the same objective
 
-	-- Friendly player approach ("spot within 25m -> walk 20m toward player")
+	-- Friendly player approach ("spot within 25m -> confirm sequentially -> walk 20m toward player")
+	followConfirmationTimer   = 5,     -- Seconds player must continuously satisfy follow condition before bots follow
 	playerSpotRange           = 25.0,
 	playerWalkDist            = 20.0,
 	playerMinStopDist         = 1.8,
 	playerApproachTimeout     = 12.0,
 	playerApproachCooldown    = 10.0,
+
+	-- Vehicle driving (land/amphibious: cars, trucks, tanks)
+	driveVehicles             = false, -- Allow bots to enter and drive vehicles
+	maxVehiclesPerTeam        = 1,     -- Max distinct vehicles concurrently driven/claimed by bots per team
+	vehicleSearchRange        = 45.0,
+	vehicleSearchInterval     = 1.0,
+	vehicleMinTripDist        = 350.0, -- Only enter a vehicle if the goal is farther than this distance (meters)
+	vehicleEnterDist          = 5.5,
+	vehicleExitDist           = 20.0,
+	vehicleCruiseSpeed        = 14.0,
+	vehicleTurnSpeed          = 7.0,
+	vehicleReverseSpeed       = -5.5,
+	vehicleReverseTime        = 1.2,
+	vehicleStuckCheckTime     = 1.5,
+	vehicleStuckExitTime      = 5.0,
+	vehicleExitCooldown       = 12.0,
 
 	-- Formation & minimum separation (meters)
 	minActorDistance          = 1.5,   -- Minimum distance to any other living bot or player
@@ -100,6 +122,7 @@ BAI.config = {
 	strafeFlipTime            = 2.5,
 
 	-- Pathfinding, steering & stuck recovery
+	roadSpeed                 = 3,     -- Pathfinding speed weight for road network (normal paths = 1)
 	objectiveStopDist         = 6.0,
 	sprintMinDist             = 30.0,
 	pathReplanInterval        = 1.6,
@@ -133,8 +156,9 @@ BAI.managedBots     = BAI.managedBots     or {}   -- [botEntityId] = { team = in
 BAI.botState        = BAI.botState        or {}   -- [botEntityId] = per-bot runtime planning state
 BAI.squads          = BAI.squads          or {}   -- array of squad tables (max 3 members each)
 BAI.nextSquadId     = BAI.nextSquadId     or 1
-BAI.captureState    = BAI.captureState    or {}   -- [groupEntityId] = capture state machine
-BAI.spawnCounter    = BAI.spawnCounter    or 0
+BAI.captureState     = BAI.captureState     or {}   -- [groupEntityId] = capture state machine
+BAI.vehicleCooldowns = BAI.vehicleCooldowns or {}   -- [vehicleEntityId] = expire _time
+BAI.spawnCounter     = BAI.spawnCounter     or 0
 BAI.lastFillTick    = BAI.lastFillTick    or nil
 BAI.lastCaptureTime = BAI.lastCaptureTime or nil
 BAI.lastLevelName   = BAI.lastLevelName   or ""
@@ -192,9 +216,10 @@ function BAI:CheckMapChange()
 		self.managedBots     = {}
 		self.botState        = {}
 		self.squads          = {}
-		self.nextSquadId     = 1
-		self.captureState    = {}
-		self.lastFillTick    = nil
+		self.nextSquadId      = 1
+		self.captureState     = {}
+		self.vehicleCooldowns = {}
+		self.lastFillTick     = nil
 		self.lastCaptureTime = _time or 0
 		return true
 	end
@@ -769,10 +794,16 @@ function BAI:GetOrAssignSquad(botId, teamId)
 		objectiveId         = nil,
 		roleExpireTime      = 0,
 		orderEpoch          = 0,
-		hasFollowGoal       = false,
-		followGoalPos       = nil,
-		followExpireTime    = 0,
-		followCooldownUntil = 0,
+		hasFollowGoal        = false,
+		followGoalPos        = nil,
+		followExpireTime     = 0,
+		followCooldownUntil  = 0,
+		followCandidateId    = nil,
+		followCandidateTimer = 0.0,
+		followSeenPlayer     = nil,
+		followSeenDistSq     = 1e30,
+		followSeenBotPos     = nil,
+		vehicleId            = nil,
 	}
 	self.nextSquadId = self.nextSquadId + 1
 	self.squads[#self.squads + 1] = sq
@@ -1053,12 +1084,261 @@ function BAI:GetBotState(botId, myPos)
 			pathGoal     = vecZero(),
 			path         = {},
 			pathIdx      = 1,
-			escapeDir    = vecZero(),
-			escapeTimer  = 0.0,
+			escapeDir        = vecZero(),
+			escapeTimer      = 0.0,
+			vehTargetId      = nil,
+			vehSearchTimer   = 0.0,
+			vehPathTimer     = 0.0,
+			vehPathGoal      = vecZero(),
+			vehPath          = {},
+			vehPathIdx       = 1,
+			vehStuckTimer    = 0.0,
+			vehStuckTotal    = 0.0,
+			vehReverseTimer  = 0.0,
+			vehLastPos       = { x = myPos.x, y = myPos.y, z = myPos.z },
 		}
 		self.botState[botId] = st
 	end
 	return st
+end
+
+--- Returns true if a bot may enter `vehEnt` (land/amphibious, intact, unlocked, same/neutral team, allowed by GameRules).
+function BAI:CanBotEnterVehicle(bot, vehEnt, myTeam, info, needDriverSeat)
+	if not vehEnt or not info or not info.isLand or info.isDestroyed or info.isFlipped then
+		return false
+	end
+	if info.isLocked then
+		return false
+	end
+	local vTeam = info.teamId or (g_gameRules and g_gameRules.game and g_gameRules.game:GetTeam(vehEnt.id)) or 0
+	if vTeam ~= 0 and vTeam ~= myTeam then
+		return false
+	end
+	if needDriverSeat then
+		if info.driverId or not info.hasFreeDriverSeat then
+			return false
+		end
+	elseif not info.hasFreePassengerSeat then
+		return false
+	end
+	if g_gameRules and type(g_gameRules.CanEnterVehicle) == "function" then
+		if g_gameRules:CanEnterVehicle(vehEnt, bot.id) == false then
+			return false
+		end
+	end
+	return true
+end
+
+--- Counts distinct vehicles currently occupied or claimed by living AI Grunts on `myTeam`.
+function BAI:CountTeamAIVehicles(myTeam, allActors, excludeBotId)
+	local used = {}
+	local count = 0
+	for _, other in ipairs(allActors) do
+		if other and other.id ~= excludeBotId and other.class == "Grunt" and other.actor
+			and (other.actor:GetHealth() or 0) > 0 then
+			local oTeam = g_gameRules.game:GetTeam(other.id) or 0
+			if oTeam == myTeam then
+				local vid = other.actor.GetLinkedVehicleId and other.actor:GetLinkedVehicleId() or nil
+				if vid and vid ~= NULL_ENTITY and not used[vid] then
+					used[vid] = true
+					count = count + 1
+				end
+				local ost = self.botState[other.id]
+				if ost and ost.vehTargetId and not used[ost.vehTargetId] then
+					local vEnt = System.GetEntity(ost.vehTargetId)
+					if vEnt and vEnt.vehicle then
+						used[ost.vehTargetId] = true
+						count = count + 1
+					else
+						ost.vehTargetId = nil
+					end
+				end
+			end
+		end
+	end
+	return count
+end
+
+--- Finds the nearest usable land/amphibious vehicle for a bot to drive (or join as passenger).
+function BAI:FindNearbyVehicle(bot, actor, myPos, myTeam, now)
+	local ents = System.GetEntitiesInSphere(myPos, self.config.vehicleSearchRange)
+	if not ents then
+		return nil
+	end
+
+	local bestId = nil
+	local bestDistSq = self.config.vehicleSearchRange * self.config.vehicleSearchRange
+	for _, ent in ipairs(ents) do
+		if ent and ent.vehicle and ent.id ~= bot.id then
+			local cd = self.vehicleCooldowns[ent.id]
+			if not cd or now >= cd then
+				local info = actor:GetAIVehicleInfo(ent.id)
+				if self:CanBotEnterVehicle(bot, ent, myTeam, info, true) then
+					local vPos = ent:GetWorldPos()
+					local dSq = vecDistSq2D(vPos, myPos)
+					if dSq < bestDistSq and not actor:IsPointGuardedByEnemyTurret(vPos, myTeam) then
+						local inWater = false
+						if CryAction and CryAction.GetWaterInfo then
+							local wl = CryAction.GetWaterInfo(vPos)
+							if wl and vPos.z < wl - 1.0 then
+								inWater = true
+							end
+						end
+						if not inWater then
+							bestDistSq = dSq
+							bestId = ent.id
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestId
+end
+
+--- Updates a bot currently seated inside a vehicle (driver navigation along roads or passenger ride-along).
+function BAI:UpdateBotInVehicle(bot, actor, st, sq, isLeader, myTeam, vehId, frameTime, now)
+	local myId = bot.id
+
+	if not self.config.driveVehicles then
+		actor:ExitAIVehicle(true)
+		if sq and sq.vehicleId == vehId then sq.vehicleId = nil end
+		return
+	end
+
+	local vehEnt = System.GetEntity(vehId)
+	local info = actor:GetAIVehicleInfo(vehId)
+	if not vehEnt or not info or not info.isLand or info.isDestroyed or info.isFlipped then
+		actor:ExitAIVehicle(true)
+		if sq and sq.vehicleId == vehId then sq.vehicleId = nil end
+		return
+	end
+	local driverId = info.driverId
+
+	local vehPos = vehEnt:GetWorldPos()
+	if CryAction and CryAction.GetWaterInfo then
+		local wl = CryAction.GetWaterInfo(vehPos)
+		if wl and vehPos.z < wl - 1.2 then
+			actor:ExitAIVehicle(true)
+			self.vehicleCooldowns[vehId] = now + self.config.vehicleExitCooldown
+			if sq and sq.vehicleId == vehId then sq.vehicleId = nil end
+			return
+		end
+	end
+
+	if driverId == myId then
+		if isLeader and sq then
+			sq.vehicleId = vehId
+			self:UpdateSquadOrders(sq, bot, vehPos, now)
+			st.objectiveId = sq.objectiveId
+		end
+
+		local objEnt = st.objectiveId and System.GetEntity(st.objectiveId)
+		local shouldExit = (sq and sq.hasFollowGoal) or (not objEnt)
+		local goalPos = objEnt and objEnt:GetWorldPos() or vehPos
+		local goalDist = vecLen2D(vecSub2D(goalPos, vehPos))
+		if shouldExit or goalDist <= self.config.vehicleExitDist then
+			actor:ExitAIVehicle(false)
+			self.vehicleCooldowns[vehId] = now + self.config.vehicleExitCooldown
+			if sq and sq.vehicleId == vehId then sq.vehicleId = nil end
+			st.vehPath = {}
+			st.vehPathIdx = 1
+			st.vehStuckTimer = 0.0
+			st.vehStuckTotal = 0.0
+			st.vehReverseTimer = 0.0
+			return
+		end
+
+		-- Stuck / reverse recovery
+		if st.vehReverseTimer > 0.0 then
+			st.vehReverseTimer = st.vehReverseTimer - frameTime
+		end
+		st.vehStuckTimer = st.vehStuckTimer + frameTime
+		if st.vehStuckTimer >= self.config.vehicleStuckCheckTime then
+			local movedSq = vecDistSq2D(vehPos, st.vehLastPos)
+			st.vehLastPos = { x = vehPos.x, y = vehPos.y, z = vehPos.z }
+			st.vehStuckTimer = 0.0
+			if movedSq < 6.25 then
+				st.vehStuckTotal = st.vehStuckTotal + self.config.vehicleStuckCheckTime
+				if st.vehStuckTotal >= self.config.vehicleStuckExitTime then
+					actor:ExitAIVehicle(false)
+					self.vehicleCooldowns[vehId] = now + self.config.vehicleExitCooldown
+					if sq and sq.vehicleId == vehId then sq.vehicleId = nil end
+					st.vehStuckTotal = 0.0
+					st.vehReverseTimer = 0.0
+					return
+				end
+				st.vehReverseTimer = self.config.vehicleReverseTime
+				st.vehPath = {}
+				st.vehPathIdx = 1
+			else
+				st.vehStuckTotal = 0.0
+			end
+		end
+
+		-- Replan road-weighted vehicle path
+		st.vehPathTimer = st.vehPathTimer - frameTime
+		local goalMoved = vecDistSq2D(goalPos, st.vehPathGoal) > (12.0 * 12.0)
+		if st.vehPathTimer <= 0.0 or #st.vehPath == 0 or st.vehPathIdx > #st.vehPath or goalMoved then
+			st.vehPathTimer = 1.5 + ((st.seed % 7) * 0.1)
+			st.vehPathGoal = { x = goalPos.x, y = goalPos.y, z = goalPos.z }
+			st.vehPath = actor:FindAIPath(goalPos, myTeam, self.config.roadSpeed, true) or {}
+			st.vehPathIdx = 1
+		end
+
+		while st.vehPathIdx <= #st.vehPath do
+			if vecDistSq2D(st.vehPath[st.vehPathIdx], vehPos) < (9.0 * 9.0) then
+				st.vehPathIdx = st.vehPathIdx + 1
+			else
+				break
+			end
+		end
+
+		-- Pick a slightly ahead lookahead waypoint for smoother vehicle steering
+		local wp = st.vehPath[st.vehPathIdx] or goalPos
+		if st.vehPath[st.vehPathIdx] then
+			for idx = st.vehPathIdx, #st.vehPath do
+				wp = st.vehPath[idx]
+				if vecDistSq2D(wp, vehPos) >= (14.0 * 14.0) then
+					break
+				end
+			end
+		end
+
+		local toWp = vecNorm2D(vecSub2D(wp, vehPos), vehEnt:GetDirectionVector(1))
+		toWp = actor:ApplyAITurretAvoidance(toWp, myTeam) or toWp
+		local targetPt = { x = vehPos.x + toWp.x * 20.0, y = vehPos.y + toWp.y * 20.0, z = vehPos.z }
+
+		local vehFwd = vecNorm2D(vehEnt:GetDirectionVector(1), toWp)
+		local dot = vehFwd.x * toWp.x + vehFwd.y * toWp.y
+		local desiredSpeed = self.config.vehicleCruiseSpeed
+		if st.vehReverseTimer > 0.0 or (dot < -0.25 and goalDist > 12.0) then
+			desiredSpeed = self.config.vehicleReverseSpeed
+		elseif dot < 0.70 then
+			desiredSpeed = self.config.vehicleTurnSpeed
+		end
+
+		actor:SetAIDriveControl(targetPt, desiredSpeed, false)
+	else
+		-- Passenger: stay only while a living friendly actor drives the vehicle
+		if not driverId then
+			actor:ExitAIVehicle(false)
+			return
+		end
+		local driverEnt = System.GetEntity(driverId)
+		if not driverEnt or not driverEnt.actor or (driverEnt.actor:GetHealth() or 0) <= 0 then
+			actor:ExitAIVehicle(false)
+			return
+		end
+		if self:IsFFA() then
+			if not self:AreSquadMates(myId, driverId) then
+				actor:ExitAIVehicle(false)
+			end
+		elseif g_gameRules.game:GetTeam(driverId) ~= myTeam then
+			actor:ExitAIVehicle(false)
+		end
+	end
 end
 
 --- Updates one living Grunt entity and sends its desired commands to C++ via `actor:SetAIControl`.
@@ -1066,10 +1346,17 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 	local myId = bot.id
 	local actor = bot.actor
 	if not actor or (actor:GetHealth() or 0) <= 0 then
+		local deadSt = self.botState[myId]
+		if deadSt then deadSt.vehTargetId = nil end
 		if actor and actor.ClearAIControl then
 			actor:ClearAIControl()
 		end
 		return
+	end
+
+	-- Keep C++ vehicle permission synchronized with reloadable BAI.config.driveVehicles
+	if actor.SetAIAllowVehicles then
+		actor:SetAIAllowVehicles(self.config.driveVehicles == true)
 	end
 
 	local myTeam = g_gameRules.game:GetTeam(myId) or 0
@@ -1077,6 +1364,24 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 	local eyePos = { x = myPos.x, y = myPos.y, z = myPos.z + 1.5 }
 	local myFwd = bot:GetDirectionVector(1)
 	local st = self:GetBotState(myId, myPos)
+
+	-- Resolve squad early so FFA hostility checks & vehicle sharing can reference it
+	local isFFA = self:IsFFA()
+	local sq = self:GetOrAssignSquad(myId, myTeam)
+	local isLeader = (not sq or sq.leaderId == myId)
+
+	-- Handle bot currently inside a vehicle
+	local linkedVehId = actor.GetLinkedVehicleId and actor:GetLinkedVehicleId() or nil
+	if linkedVehId and linkedVehId ~= NULL_ENTITY then
+		self:UpdateBotInVehicle(bot, actor, st, sq, isLeader, myTeam, linkedVehId, frameTime, now)
+		return
+	end
+	if sq and isLeader and sq.vehicleId then
+		sq.vehicleId = nil
+	end
+	st.vehStuckTimer = 0.0
+	st.vehStuckTotal = 0.0
+	st.vehReverseTimer = 0.0
 
 	st.scanTimer   = st.scanTimer - frameTime
 	st.objTimer    = st.objTimer - frameTime
@@ -1089,10 +1394,6 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 		st.strafeTimer = 0.0
 		st.strafeSign  = -st.strafeSign
 	end
-
-	-- Resolve squad early so FFA hostility checks can exempt squadmates
-	local isFFA = self:IsFFA()
-	local sq = self:GetOrAssignSquad(myId, myTeam)
 
 	-- 1. Validate current enemy target
 	local targetEnt = st.targetId and System.GetEntity(st.targetId) or nil
@@ -1143,8 +1444,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 		end
 	end
 
-	-- 3. Squad orders and 25m -> 20m friendly player approach (team modes only)
-	local isLeader = (not sq or sq.leaderId == myId)
+	-- 3. Squad orders and 25m -> 20m friendly player approach (team modes only, with sequential confirmation timer)
 	local squadRole = sq and sq.role or "capture"
 	local leaderEnt = nil
 	local squadFormationPos = myPos
@@ -1166,6 +1466,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 		if not isFFA and not sq.hasFollowGoal and now >= sq.followCooldownUntil and myTeam > 0 then
 			local bestPlDistSq = self.config.playerSpotRange * self.config.playerSpotRange
 			local bestPlayer = nil
+			local keptCandidate = false
 			for _, other in ipairs(allActors) do
 				if other.actor and other.actor:IsPlayer() and (other.actor:GetHealth() or 0) > 0
 					and not (other.IsHidden and other:IsHidden())
@@ -1176,23 +1477,27 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 					if dSq <= bestPlDistSq and self:IsInFOV(myPos, myFwd, oPos) then
 						local aimPt = { x = oPos.x, y = oPos.y, z = oPos.z + 1.2 }
 						if actor:HasAILOS(aimPt, self.config.playerSpotRange, other.id) then
-							bestPlDistSq = dSq
-							bestPlayer = other
+							-- Prefer the current sequential confirmation candidate so another player passing closer doesn't reset it
+							if sq.followCandidateId and other.id == sq.followCandidateId then
+								bestPlayer = other
+								bestPlDistSq = dSq
+								keptCandidate = true
+								break
+							elseif not keptCandidate and dSq < bestPlDistSq then
+								bestPlDistSq = dSq
+								bestPlayer = other
+							end
 						end
 					end
 				end
 			end
 
 			if bestPlayer then
-				local pPos = bestPlayer:GetWorldPos()
-				local toP, d = vecNorm2D(vecSub2D(pPos, myPos))
-				local walkDist = math.min(self.config.playerWalkDist, math.max(0.0, d - self.config.playerMinStopDist))
-				if walkDist > 0.5 and d > 0.01 then
-					sq.followGoalPos = { x = myPos.x + toP.x * walkDist, y = myPos.y + toP.y * walkDist, z = myPos.z }
-					sq.hasFollowGoal = true
-					sq.followExpireTime = now + self.config.playerApproachTimeout
-				else
-					sq.followCooldownUntil = now + self.config.playerApproachCooldown
+				if (sq.followCandidateId and bestPlayer.id == sq.followCandidateId) or not sq.followSeenPlayer
+					or (sq.followSeenPlayer.id ~= sq.followCandidateId and bestPlDistSq < sq.followSeenDistSq) then
+					sq.followSeenPlayer = bestPlayer
+					sq.followSeenDistSq = bestPlDistSq
+					sq.followSeenBotPos = myPos
 				end
 			end
 		end
@@ -1295,7 +1600,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 		if st.pathTimer <= 0.0 or #st.path == 0 or st.pathIdx > #st.path or goalMoved then
 			st.pathTimer = self.config.pathReplanInterval + ((st.seed % 9) * 0.1)
 			st.pathGoal = { x = goalPos.x, y = goalPos.y, z = goalPos.z }
-			st.path = actor:FindAIPath(goalPos, myTeam) or {}
+			st.path = actor:FindAIPath(goalPos, myTeam, self.config.roadSpeed, false) or {}
 			st.pathIdx = 1
 
 			if #st.path == 0 then
@@ -1332,7 +1637,77 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 	local wingmanTethered = (not hasFollowGoal and not isLeader and leaderEnt and distToSquadLeader > self.config.wingmanTetherDist)
 	local wingmanHolding  = (not hasFollowGoal and not isLeader and leaderEnt ~= nil)
 
-	if hasFollowGoal and not (targetEnt and hasLOS) then
+	-- Optional vehicle boarding when `driveVehicles = true`
+	local seekingVehicle = false
+	if self.config.driveVehicles and not hasFollowGoal and not (targetEnt and hasLOS) then
+		local desiredVehId = nil
+		local driverOnly = true
+
+		if not isLeader and sq and sq.vehicleId then
+			local vEnt = System.GetEntity(sq.vehicleId)
+			local info = actor:GetAIVehicleInfo(sq.vehicleId)
+			if vEnt and info and info.driverId and self:CanBotEnterVehicle(bot, vEnt, myTeam, info, false) then
+				desiredVehId = sq.vehicleId
+				driverOnly = false
+			end
+		end
+
+		if not desiredVehId and st.objectiveId then
+			local maxVeh = math.max(0, math.floor(self.config.maxVehiclesPerTeam or 0))
+			local objEnt = System.GetEntity(st.objectiveId)
+			if maxVeh > 0 and objEnt and vecLen2D(vecSub2D(objEnt:GetWorldPos(), myPos)) > self.config.vehicleMinTripDist
+				and self:CountTeamAIVehicles(myTeam, allActors, myId) < maxVeh then
+				st.vehSearchTimer = st.vehSearchTimer - frameTime
+				if st.vehTargetId then
+					local cd = self.vehicleCooldowns[st.vehTargetId]
+					local vEnt = System.GetEntity(st.vehTargetId)
+					local info = actor:GetAIVehicleInfo(st.vehTargetId)
+					if (cd and now < cd) or not self:CanBotEnterVehicle(bot, vEnt, myTeam, info, true) then
+						st.vehTargetId = nil
+					end
+				end
+				if not st.vehTargetId and st.vehSearchTimer <= 0.0 then
+					st.vehSearchTimer = self.config.vehicleSearchInterval
+					st.vehTargetId = self:FindNearbyVehicle(bot, actor, myPos, myTeam, now)
+				end
+				desiredVehId = st.vehTargetId
+				driverOnly = true
+			else
+				st.vehTargetId = nil
+			end
+		end
+
+		if desiredVehId then
+			local vEnt = System.GetEntity(desiredVehId)
+			if vEnt then
+				local vPos = vEnt:GetWorldPos()
+				local vDist = vecLen2D(vecSub2D(vPos, myPos))
+				if vDist <= self.config.vehicleEnterDist then
+					local maxVeh = math.max(0, math.floor(self.config.maxVehiclesPerTeam or 0))
+					if not driverOnly or self:CountTeamAIVehicles(myTeam, allActors, myId) < maxVeh then
+						if actor:EnterAIVehicle(desiredVehId, driverOnly) then
+							st.vehTargetId = nil
+							if isLeader and sq then
+								sq.vehicleId = desiredVehId
+							end
+							return
+						end
+					else
+						st.vehTargetId = nil
+					end
+				else
+					followPathTo(vPos, self.config.vehicleEnterDist * 0.75, true)
+					seekingVehicle = true
+				end
+			end
+		end
+	else
+		st.vehTargetId = nil
+	end
+
+	if seekingVehicle then
+		-- Already moving toward target vehicle
+	elseif hasFollowGoal and not (targetEnt and hasLOS) then
 		followPathTo(followFormationPos, 1.6, distToFollowGoal > 12.0)
 	elseif wingmanTethered then
 		followPathTo(squadFormationPos, self.config.wingmanStopDist, distToSquadLeader > self.config.wingmanSprintDist)
@@ -1659,10 +2034,56 @@ function BAI:OnTimerTick(frameTime)
 
 	self:PruneSquads()
 
+	-- Reset per-tick friendly-player sighting trackers for sequential followConfirmationTimer
+	for _, sq in ipairs(self.squads) do
+		sq.followSeenPlayer = nil
+		sq.followSeenDistSq = 1e30
+		sq.followSeenBotPos = nil
+	end
+
 	if grunts then
 		for _, g in ipairs(grunts) do
 			if g and g.actor then
 				self:UpdateBot(g, dt, allActors, teamGame, now)
+			end
+		end
+	end
+
+	-- Advance or reset each squad's sequential followConfirmationTimer
+	if not self:IsFFA() then
+		local confirmSec = math.max(0.0, self.config.followConfirmationTimer or 0.0)
+		for _, sq in ipairs(self.squads) do
+			if not sq.hasFollowGoal and now >= sq.followCooldownUntil then
+				if sq.followSeenPlayer then
+					if sq.followCandidateId == sq.followSeenPlayer.id then
+						sq.followCandidateTimer = (sq.followCandidateTimer or 0.0) + dt
+					else
+						sq.followCandidateId = sq.followSeenPlayer.id
+						sq.followCandidateTimer = dt
+					end
+
+					if sq.followCandidateTimer >= confirmSec then
+						local pPos = sq.followSeenPlayer:GetWorldPos()
+						local bPos = sq.followSeenBotPos or pPos
+						local toP, d = vecNorm2D(vecSub2D(pPos, bPos))
+						local walkDist = math.min(self.config.playerWalkDist, math.max(0.0, d - self.config.playerMinStopDist))
+						if walkDist > 0.5 and d > 0.01 then
+							sq.followGoalPos = { x = bPos.x + toP.x * walkDist, y = bPos.y + toP.y * walkDist, z = bPos.z }
+							sq.hasFollowGoal = true
+							sq.followExpireTime = now + self.config.playerApproachTimeout
+						else
+							sq.followCooldownUntil = now + self.config.playerApproachCooldown
+						end
+						sq.followCandidateId = nil
+						sq.followCandidateTimer = 0.0
+					end
+				else
+					sq.followCandidateId = nil
+					sq.followCandidateTimer = 0.0
+				end
+			else
+				sq.followCandidateId = nil
+				sq.followCandidateTimer = 0.0
 			end
 		end
 	end

@@ -22,13 +22,14 @@ All AI networking, navmesh, radar, scoreboard, healthbar, and scoring features a
 | CVar | Default | Purpose |
 | :--- | :--- | :--- |
 | `mp_ai` | `1` (server) / `0` (client) | Master switch for multiplayer AI bots (`0` = disabled, `>= 1` = enabled). Resets to `0` on disconnect. |
+| `mp_aiMaxSteepAngle` | `20.0` | Maximum walkable slope angle in degrees (converted via `tan(angle)`) used for `ai_SteepSlopeUpValue`/`ai_SteepSlopeAcrossValue` during navmesh generation and for live A\* pathfinding/steering. |
 | `mp_crymp` | `0` | Independent high-precision look direction serialization (`0`/`1`). |
 | `sv_AISystem` | `0` (engine) | Dedicated servers must set `sv_AISystem 1` at startup so `gEnv->pAISystem` is initialized. |
 | `mp_healthBars` | `0` | Set to `1` to display overhead healthbars above player and AI Grunt name tags. |
 
 When `CGame::EnsureAINavigationMesh` runs on a map load (`mp_ai >= 1` and `sv_AISystem != 0`), it configures:
-- `ai_SteepSlopeUpValue = 0.55`
-- `ai_SteepSlopeAcrossValue = 0.45`
+- `ai_SteepSlopeUpValue = tan(clamp(mp_aiMaxSteepAngle, 1, 85))` (`~0.364` at default `20.0°`)
+- `ai_SteepSlopeAcrossValue = tan(min(mp_aiMaxSteepAngle + 5, 85))` (`~0.466` at default `20.0°`)
 - `ai_RadiusForAutoForbidden = 0.8`
 - `ai_UpdateAllAlways = 1`
 
@@ -44,12 +45,17 @@ Exposed in `Code/CryGame/Actors/ScriptBind_Actor.cpp` (server-only, backed by `C
 | :--- | :--- | :--- |
 | `SetAIControl` | `(moveDir, lookPos, aimPos, firePos, hasFireTarget, wantFire, wantSprint, wantJump)` | Pushes desired movement/look/aim/fire state to the C++ executor (`UpdateServerAI`). |
 | `ClearAIControl` | `()` | Clears active AI control and stops movement/firing. |
-| `FindAIPath` | `(goalPos, teamId)` → `{ {x,y,z}, ... }` | Receding-horizon 2D A\* using terrain slope, water, player-collision raycasts, physical tunnel/bridge floor probing, and enemy AutoTurret soft penalties. For distant goals (`> 50m`), switches to a `5.0m` cell (`±22` grid, `600` expansions) and weights `eERType_RoadObject_NEW` roads (`0.65×` on-road vs. `3.2×` off-road) so bots follow roads through tunnels and terrain holes. |
-| `SteerAI` | `(desiredDir, preferSign, probeDist)` → `steerDir, blocked, wallNormal` | Multi-height obstacle & slope steering with wall-normal tangent sliding and corner fallback. |
+| `FindAIPath` | `(goalPos, teamId [, roadSpeed [, isVehicle]])` → `{ {x,y,z}, ... }` | Receding-horizon 2D A\* using terrain slope, water, player-collision raycasts, physical tunnel/bridge floor probing, enemy AutoTurret soft penalties, and speed-weighted `eERType_RoadObject_NEW` roads at any distance (normal paths = speed `1`, roads = `roadSpeed`, default `3`). When inside a tunnel (`pos.z < terrainElevation - 0.5`), strictly constrains navigation to the road network and tracks physical floor heights step-by-step. |
+| `SteerAI` | `(desiredDir, preferSign, probeDist)` → `steerDir, blocked, wallNormal` | Multi-height obstacle & slope steering with wall-normal tangent sliding and corner fallback (uses linked vehicle bounds/physics when driving). |
 | `FindAIEscapeDir` | `(preferredDir, preferSign)` → `escapeDir` | Picks the longest clear ray across 12 directions (360°), biased toward `preferredDir`. |
 | `ApplyAITurretAvoidance` | `(moveDir, teamId)` → `adjustedDir` | Actively pushes bots away from cached enemy `AutoTurret` / `AutoTurretAA` kill zones. |
 | `IsPointGuardedByEnemyTurret` | `(pos, teamId)` → `bool` | Returns `true` if `pos` is inside an active enemy turret's hazard radius. |
 | `HasAILOS` | `(targetPos, maxDist, targetId)` → `bool` | Fast physics raycast line-of-sight check skipping self and `targetId`. |
+| `SetAIAllowVehicles` | `(allow)` | Server-side gate controlling whether this AI actor may enter/link to vehicles (synced from `BAI.config.driveVehicles`). |
+| `EnterAIVehicle` | `(vehicleId, driverOnly)` → `bool` | Enters an unlocked driver seat (or passenger seat when `driverOnly == false`) on a usable, unlocked, same/neutral-team land/amphibious vehicle and starts the engine. |
+| `ExitAIVehicle` | `(force)` → `bool` | Exits the bot's current vehicle seat and clears driving state. |
+| `SetAIDriveControl` | `(targetPos, desiredSpeed, wantExit)` | Sends target world position and desired speed (negative reverses) to `IVehicleMovement::RequestMovement` inside `UpdateServerAI`. |
+| `GetAIVehicleInfo` | `(vehicleId)` → `{ isLand, isDestroyed, isFlipped, isLocked, teamId, driverId, hasFreeDriverSeat, hasFreePassengerSeat, speed } \| nil` | Queries live vehicle type, status, owner lock, team, driver entity handle (`nil` if empty), seat availability, and speed. |
 
 ---
 
@@ -188,9 +194,10 @@ Handled by `BAI:UpdateFillWithAI()` (every `1.0s`):
 - **3-man squads (`maxSquadSize = 3`):** Bots join the smallest squad with room or create a new one as leader. Dead, removed, or team-switched bots are pruned automatically.
 - **Roles (`capture` / `offensive`, team modes):** Never defend. Balance between capturing uncaptured/enemy objectives and pushing enemies & enemy-owned objectives (`-120` bonus for enemy-owned objectives, `14m` vs. `22m` engage range, `-80` `Factory` bonus, `+120` enemy AutoTurret penalty, `+400` spread penalty). **At most `2` squads (`maxSquadsPerObjective = 2`) may target the same objective**; excess squads switch to `offensive` and hunt enemies directly.
 - **`InstantAction` (FFA):** Bots still form cooperating 3-man squads (`teamId = 0`), protect their squadmates (zero same-squad friendly fire), fight all other squads and real players, disable friendly-player approach, and roam randomly from `SpawnGroup` to `SpawnGroup` (falling back to `SpawnLocation` entities if none exist).
-- **Approach friendly player:** Spotting a living, visible, same-team real player within **`25m`** sets a goal **`20m`** toward that player (clamped to stop `>= 1.8m` away), with a `12s` timeout and `10s` cooldown.
+- **Approach friendly player:** Spotting a living, visible, same-team real player within **`25m`** (inside `visionFOV` with LOS) for **`BAI.config.followConfirmationTimer`** sequential seconds (default **`5s`**; any break resets the timer) sets a goal **`20m`** toward that player (clamped to stop `>= 1.8m` away), with a `12s` timeout and `10s` cooldown.
 - **Minimum `1.5m` spacing:** Formation offsets and an active separation pass keep every Grunt at least **`1.5m`** from all other living bots and players. Wingmen rejoin their leader when `> 16m` away.
-- **No vehicles:** `CActor::LinkToVehicle` blocks non-zero vehicle links for non-players (`mp_ai >= 1`), and `CPlayer::UpdateServerAI` ejects a Grunt if ever linked to one.
+- **Vehicles (`BAI.config.driveVehicles`, default `false`):** When `false`, `CActor::LinkToVehicle` blocks server-side vehicle entry and `CPlayer::UpdateServerAI` ejects any linked Grunt. When `true`, bots board nearby usable, unlocked, same-team or neutral land/amphibious vehicles (cars, trucks, tanks; never enemy-team or locked vehicles) only when their goal is farther than `BAI.config.vehicleMinTripDist` (default **`350m`**) and their team is below `BAI.config.maxVehiclesPerTeam` (default **`1`** distinct vehicle occupied/claimed per team; wingmen joining their leader's passenger seats share the same vehicle slot). Bots navigate along road-weighted A\* paths (`roadSpeed`, default `3`), reverse/exit if stuck or flipped/destroyed/submerged, and disembark near objectives (`<= 20m`). Clients always accept server-replicated vehicle links.
+- **Road speed weight (`BAI.config.roadSpeed`, default `3`):** In `BuildLocalAIPath`, normal off-road cells have speed `1` (cost `dist / 1`) while road cells (`eERType_RoadObject_NEW`) have speed `roadSpeed` (cost `dist / roadSpeed`), with an admissible heuristic `h / max(1, roadSpeed)`.
 - **Vision FOV & cloak invisibility:** Bots only see targets within `BAI.config.visionFOV` (default **`190.0°`** horizontal cone, half-angle `95°`) for both enemy acquisition/tracking and friendly-player spotting, so players can flank or approach from behind without triggering an instant turn. Players in `NANOMODE_CLOAK` remain completely invisible.
 - **Same-team turrets:** `CGunTurret::IsTargetHostile` ignores same-team Grunts in multiplayer regardless of `species`.
 - **Zero friendly fire & `OnAIKill`:** `SafeWritingGameRules.lua` sets `hit.damage = 0` between same-team Grunts and fires `MakePluginEvent("OnAIKill", hit)` whenever a `Grunt` is killed (including AI-vs-AI kills).
@@ -214,7 +221,7 @@ Handled by `BAI:UpdateFillWithAI()` (every `1.0s`):
 | `Code/CryGame/GameCVars.h` / `.cpp`, `Code/CryMP/Client/ServerConnector.cpp` | `mp_ai` CVar (`1` server / `0` client, reset to `0` on disconnect) |
 | `Code/CryGame/Actors/Player/Player.h` / `.cpp` | Network sync, thin `UpdateServerAI` executor, pathfinding/steering/turret/LOS helpers |
 | `Code/CryGame/Actors/ScriptBind_Actor.h` / `.cpp` | Lua bindings (`SetAIControl`, `FindAIPath`, `SteerAI`, etc.) |
-| `Code/CryGame/Actors/Actor.cpp` | `LinkToVehicle` block, `SetMaxHealth` sync, `fileModel` spawn replication |
+| `Code/CryGame/Actors/Actor.cpp` | Server-gated `LinkToVehicle` (driven by `driveVehicles`), `SetMaxHealth` sync, `fileModel` spawn replication |
 | `Code/CryGame/Actors/Player/PlayerMovement.cpp` | `CNanoSuit` null guard |
 | `Code/CryGame/Game.h` / `.cpp`, `Code/CryMP/Server/Server.h` / `.cpp`, `Code/CryMP/Client/Client.cpp` | Automatic AI navmesh check/generation on level load |
 | `Code/CryGame/GameRules.h` / `.cpp`, `GameRulesClientServer.cpp` | Team/species sync, `maxHealth` preservation on revive, `channelId == 0` separation |

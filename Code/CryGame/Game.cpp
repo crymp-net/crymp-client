@@ -859,13 +859,17 @@ void CGame::EnsureAINavigationMesh(ILevel* pLevel)
 	char netFile[1024];
 	_snprintf_s(netFile, sizeof(netFile), _TRUNCATE, "%s/net%s.bai", szLevel, szMission);
 
+	const float maxSteepAngleDeg = clamp_tpl(g_pGameCVars->mp_aiMaxSteepAngle, 1.0f, 85.0f);
+	const float maxSteepSlopeUp = tanf(DEG2RAD(maxSteepAngleDeg));
+	const float maxSteepSlopeAcross = tanf(DEG2RAD(min(maxSteepAngleDeg + 5.0f, 85.0f)));
+
 	if (ICVar* pSteepUp = gEnv->pConsole->GetCVar("ai_SteepSlopeUpValue"))
 	{
-		pSteepUp->Set(0.55f);
+		pSteepUp->Set(maxSteepSlopeUp);
 	}
 	if (ICVar* pSteepAcross = gEnv->pConsole->GetCVar("ai_SteepSlopeAcrossValue"))
 	{
-		pSteepAcross->Set(0.45f);
+		pSteepAcross->Set(maxSteepSlopeAcross);
 	}
 	if (ICVar* pRadiusForbidden = gEnv->pConsole->GetCVar("ai_RadiusForAutoForbidden"))
 	{

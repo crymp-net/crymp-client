@@ -1321,9 +1321,20 @@ void CActor::SetStance(EStance desiredStance)
 //------------------------------------------------------
 IEntity* CActor::LinkToVehicle(EntityId vehicleId)
 {
-	// Prevent AI actors from entering/linking to vehicles in multiplayer
-	if (vehicleId != 0 && gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_ai >= 1)
-		return nullptr;
+	// On server, only allow AI actors to link into vehicles when explicitly enabled (BAI driveVehicles)
+	// On clients, always accept server-replicated vehicle links.
+	if (vehicleId != 0 && gEnv->bMultiplayer && gEnv->bServer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_ai >= 1)
+	{
+		if (CPlayer* pPlayer = CPlayer::FromIActor(this))
+		{
+			if (!pPlayer->IsAIAllowVehicles())
+				return nullptr;
+		}
+		else
+		{
+			return nullptr;
+		}
+	}
 
 	// did this link actually change, or are we just re-linking?
 	bool changed = ((m_linkStats.linkID != vehicleId) || gEnv->pSystem->IsSerializingFile()) ? true : false;

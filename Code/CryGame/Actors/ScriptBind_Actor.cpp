@@ -167,12 +167,17 @@ CScriptBind_Actor::CScriptBind_Actor(ISystem* pSystem)
 	// AI execution bridge and pathfinding/physics helpers (used by AdditionalScripts/BAI.lua)
 	SCRIPT_REG_TEMPLFUNC(SetAIControl, "moveDir, lookPos, aimPos, firePos, hasFireTarget, wantFire, wantSprint, wantJump");
 	SCRIPT_REG_TEMPLFUNC(ClearAIControl, "");
-	SCRIPT_REG_TEMPLFUNC(FindAIPath, "goalPos, teamId");
+	SCRIPT_REG_FUNC(FindAIPath);
 	SCRIPT_REG_TEMPLFUNC(SteerAI, "desiredDir, preferSign, probeDist");
 	SCRIPT_REG_TEMPLFUNC(FindAIEscapeDir, "preferredDir, preferSign");
 	SCRIPT_REG_TEMPLFUNC(ApplyAITurretAvoidance, "moveDir, teamId");
 	SCRIPT_REG_TEMPLFUNC(IsPointGuardedByEnemyTurret, "pos, teamId");
 	SCRIPT_REG_TEMPLFUNC(HasAILOS, "targetPos, maxDist, targetId");
+	SCRIPT_REG_TEMPLFUNC(SetAIAllowVehicles, "allow");
+	SCRIPT_REG_TEMPLFUNC(EnterAIVehicle, "vehicleId, driverOnly");
+	SCRIPT_REG_TEMPLFUNC(ExitAIVehicle, "force");
+	SCRIPT_REG_TEMPLFUNC(SetAIDriveControl, "targetPos, desiredSpeed, wantExit");
+	SCRIPT_REG_TEMPLFUNC(GetAIVehicleInfo, "vehicleId");
 
 	m_pSS->SetGlobalValue("STANCE_PRONE", STANCE_PRONE);
 	m_pSS->SetGlobalValue("STANCE_CROUCH", STANCE_CROUCH);
@@ -1998,7 +2003,7 @@ int CScriptBind_Actor::ClearAIControl(IFunctionHandler* pH)
 }
 
 //------------------------------------------------------------------------
-int CScriptBind_Actor::FindAIPath(IFunctionHandler* pH, Vec3 goalPos, int teamId)
+int CScriptBind_Actor::FindAIPath(IFunctionHandler* pH)
 {
 	SmartScriptTable pathTable(m_pSS);
 	if (!gEnv->bServer)
@@ -2008,8 +2013,20 @@ int CScriptBind_Actor::FindAIPath(IFunctionHandler* pH, Vec3 goalPos, int teamId
 	if (!pPlayer)
 		return pH->EndFunction(pathTable);
 
+	Vec3 goalPos(0.0f, 0.0f, 0.0f);
+	int teamId = 0;
+	float roadSpeed = 3.0f;
+	bool isVehicle = false;
+
+	if (pH->GetParamCount() < 2 || !pH->GetParam(1, goalPos) || !pH->GetParam(2, teamId))
+		return pH->EndFunction(pathTable);
+	if (pH->GetParamCount() >= 3)
+		pH->GetParam(3, roadSpeed);
+	if (pH->GetParamCount() >= 4)
+		pH->GetParam(4, isVehicle);
+
 	std::vector<Vec3> path;
-	pPlayer->FindAIPath(goalPos, teamId, path);
+	pPlayer->FindAIPath(goalPos, teamId, roadSpeed, isVehicle, path);
 
 	for (size_t i = 0; i < path.size(); ++i)
 	{
@@ -2089,5 +2106,104 @@ int CScriptBind_Actor::HasAILOS(IFunctionHandler* pH, Vec3 targetPos, float maxD
 		return pH->EndFunction(false);
 
 	return pH->EndFunction(pPlayer->CheckAILineOfSight(targetPos, maxDist, static_cast<EntityId>(targetId.n)));
+}
+
+//------------------------------------------------------------------------
+int CScriptBind_Actor::SetAIAllowVehicles(IFunctionHandler* pH, bool allow)
+{
+	if (!gEnv->bServer)
+		return pH->EndFunction();
+
+	CPlayer* pPlayer = CPlayer::FromIActor(GetActor(pH));
+	if (!pPlayer)
+		return pH->EndFunction();
+
+	pPlayer->SetAIAllowVehicles(allow);
+	return pH->EndFunction();
+}
+
+//------------------------------------------------------------------------
+int CScriptBind_Actor::EnterAIVehicle(IFunctionHandler* pH, ScriptHandle vehicleId, bool driverOnly)
+{
+	if (!gEnv->bServer)
+		return pH->EndFunction(false);
+
+	CPlayer* pPlayer = CPlayer::FromIActor(GetActor(pH));
+	if (!pPlayer)
+		return pH->EndFunction(false);
+
+	return pH->EndFunction(pPlayer->EnterAIVehicle(static_cast<EntityId>(vehicleId.n), driverOnly));
+}
+
+//------------------------------------------------------------------------
+int CScriptBind_Actor::ExitAIVehicle(IFunctionHandler* pH, bool force)
+{
+	if (!gEnv->bServer)
+		return pH->EndFunction(false);
+
+	CPlayer* pPlayer = CPlayer::FromIActor(GetActor(pH));
+	if (!pPlayer)
+		return pH->EndFunction(false);
+
+	return pH->EndFunction(pPlayer->ExitAIVehicle(force));
+}
+
+//------------------------------------------------------------------------
+int CScriptBind_Actor::SetAIDriveControl(IFunctionHandler* pH, Vec3 targetPos, float desiredSpeed, bool wantExit)
+{
+	if (!gEnv->bServer)
+		return pH->EndFunction();
+
+	CPlayer* pPlayer = CPlayer::FromIActor(GetActor(pH));
+	if (!pPlayer)
+		return pH->EndFunction();
+
+	pPlayer->SetAIDriveControl(targetPos, desiredSpeed, wantExit);
+	return pH->EndFunction();
+}
+
+//------------------------------------------------------------------------
+int CScriptBind_Actor::GetAIVehicleInfo(IFunctionHandler* pH, ScriptHandle vehicleId)
+{
+	if (!gEnv->bServer)
+		return pH->EndFunctionNull();
+
+	CPlayer* pPlayer = CPlayer::FromIActor(GetActor(pH));
+	if (!pPlayer)
+		return pH->EndFunctionNull();
+
+	bool isLand = false;
+	bool isDestroyed = true;
+	bool isFlipped = false;
+	bool isLocked = false;
+	int teamId = 0;
+	EntityId driverId = 0;
+	bool hasFreeDriverSeat = false;
+	bool hasFreePassengerSeat = false;
+	float speed = 0.0f;
+
+	const bool ok = pPlayer->GetAIVehicleInfo(
+		static_cast<EntityId>(vehicleId.n),
+		isLand, isDestroyed, isFlipped, isLocked, teamId, driverId,
+		hasFreeDriverSeat, hasFreePassengerSeat, speed);
+	if (!ok)
+		return pH->EndFunctionNull();
+
+	SmartScriptTable info(m_pSS);
+	info->SetValue("isLand", isLand);
+	info->SetValue("isDestroyed", isDestroyed);
+	info->SetValue("isFlipped", isFlipped);
+	info->SetValue("isLocked", isLocked);
+	info->SetValue("teamId", teamId);
+	info->SetValue("hasFreeDriverSeat", hasFreeDriverSeat);
+	info->SetValue("hasFreePassengerSeat", hasFreePassengerSeat);
+	info->SetValue("speed", speed);
+	if (driverId != 0)
+	{
+		ScriptHandle driverHandle;
+		driverHandle.n = driverId;
+		info->SetValue("driverId", driverHandle);
+	}
+	return pH->EndFunction(info);
 }
 

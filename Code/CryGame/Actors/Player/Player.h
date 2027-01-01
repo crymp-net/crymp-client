@@ -422,12 +422,18 @@ public:
 	// Lua-driven server AI execution bridge and pathfinding/physics helpers (see AdditionalScripts/BAI.lua)
 	void SetAIControl(const Vec3& moveDir, const Vec3& lookPos, const Vec3& aimPos, const Vec3& firePos, bool hasFireTarget, bool wantFire, bool wantSprint, bool wantJump);
 	void ClearAIControl();
-	void FindAIPath(const Vec3& goalPos, int myTeam, std::vector<Vec3>& outPath);
+	void FindAIPath(const Vec3& goalPos, int myTeam, float roadSpeed, bool isVehicle, std::vector<Vec3>& outPath);
 	Vec3 SteerAI(const Vec3& desiredDir, float preferSign, float probeDist, bool& outBlocked, Vec3& outWallNormal);
 	Vec3 FindAIEscapeDir(const Vec3& preferredDir, float preferSign);
 	Vec3 ApplyAITurretAvoidance(const Vec3& moveDir, int myTeam);
 	bool IsPointGuardedByEnemyTurret(const Vec3& pos, int myTeam);
 	bool CheckAILineOfSight(const Vec3& targetPos, float maxDist, EntityId ignoreTargetId);
+	bool IsAIAllowVehicles() const { return m_aiAllowVehicles; }
+	void SetAIAllowVehicles(bool allow);
+	bool EnterAIVehicle(EntityId vehicleId, bool driverOnly);
+	bool ExitAIVehicle(bool force);
+	void SetAIDriveControl(const Vec3& targetPos, float desiredSpeed, bool wantExit);
+	bool GetAIVehicleInfo(EntityId vehicleId, bool& outIsLand, bool& outIsDestroyed, bool& outIsFlipped, bool& outIsLocked, int& outTeamId, EntityId& outDriverId, bool& outHasFreeDriverSeat, bool& outHasFreePassengerSeat, float& outSpeed) const;
 
 	bool ProcessProceduralLean(float frameTime);
 	void SufferingHighLatency(bool highLatency);
@@ -864,6 +870,11 @@ protected:
 	bool m_aiWantJump;
 	bool m_aiControlActive;
 	bool m_aiFiring;
+	bool m_aiAllowVehicles;
+	bool m_aiDriving;
+	Vec3 m_aiDriveTarget;
+	float m_aiDriveSpeed;
+	bool m_aiDriveWantExit;
 
 	// compatibility with old code: which actions are set
 	int m_actions;

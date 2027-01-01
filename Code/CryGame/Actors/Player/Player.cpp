@@ -205,6 +205,11 @@ CPlayer::CPlayer()
 	m_aiWantJump = false;
 	m_aiControlActive = false;
 	m_aiFiring = false;
+	m_aiAllowVehicles = false;
+	m_aiDriving = false;
+	m_aiDriveTarget.zero();
+	m_aiDriveSpeed = 0.0f;
+	m_aiDriveWantExit = false;
 }
 
 CPlayer::~CPlayer()
@@ -2155,9 +2160,44 @@ void CPlayer::ResetOpacity()
 	}
 }
 
+namespace
+{
+	void ReleaseAIVehicleControl(IVehicle* pVehicle, EntityId actorId)
+	{
+		if (!pVehicle)
+			return;
+
+		IVehicleMovement* pMove = pVehicle->GetMovement();
+		if (!pMove)
+			return;
+
+		IActor* pDriver = pVehicle->GetDriver();
+		if (pDriver && pDriver->GetEntityId() != actorId)
+			return;
+
+		CMovementRequest stopReq;
+		stopReq.ClearMoveTarget();
+		stopReq.ClearLookTarget();
+		stopReq.ClearDesiredSpeed();
+		stopReq.ClearForcedNavigation();
+		pMove->RequestMovement(stopReq);
+		pMove->ResetInput();
+		pMove->StopEngine();
+	}
+}
+
 IEntity* CPlayer::LinkToVehicle(EntityId vehicleId)
 {
+	IVehicle* pPrevVehicle = (vehicleId == 0 && gEnv->bServer && !IsPlayer()) ? GetLinkedVehicle() : nullptr;
 	IEntity* pLinkedEntity = CActor::LinkToVehicle(vehicleId);
+
+	if (!pLinkedEntity && pPrevVehicle)
+	{
+		m_aiDriving = false;
+		m_aiDriveSpeed = 0.0f;
+		m_aiDriveWantExit = false;
+		ReleaseAIVehicleControl(pPrevVehicle, GetEntityId());
+	}
 
 	if (pLinkedEntity)
 	{
@@ -5257,6 +5297,15 @@ namespace
 		return false;
 	}
 
+	// Tunnel detection: bot/vehicle is underneath terrain height (with small jitter tolerance)
+	bool IsPosInTunnel(const Vec3& pos)
+	{
+		if (!gEnv->p3DEngine)
+			return false;
+		const float terrainZ = gEnv->p3DEngine->GetTerrainElevation(pos.x, pos.y);
+		return (pos.z < terrainZ - 0.5f);
+	}
+
 	// Probes physical ground/tunnel-floor/bridge height straight down near refZ (handles terrain holes & tunnels)
 	bool SamplePhysicalFloorZ(float x, float y, float refZ, IPhysicalEntity* pSkip, float& outZ)
 	{
@@ -5296,6 +5345,7 @@ namespace
 
 		float z0 = fromPos.z;
 		float z1 = toPos.z;
+		const bool inTunnel = IsPosInTunnel(fromPos);
 		const bool toOnRoad = IsPointOnRoad(toPos.x, toPos.y, 2.5f);
 		const Vec3 midPt = (fromPos + toPos) * 0.5f;
 		const bool midOnRoad = IsPointOnRoad(midPt.x, midPt.y, 2.5f);
@@ -5304,11 +5354,11 @@ namespace
 		const bool hasPhys0 = SamplePhysicalFloorZ(fromPos.x, fromPos.y, fromPos.z, pSkip, physZ0);
 		const bool hasPhys1 = SamplePhysicalFloorZ(toPos.x, toPos.y, hasPhys0 ? physZ0 : fromPos.z, pSkip, physZ1);
 
-		if (toOnRoad && hasPhys1)
+		if (inTunnel || (toOnRoad && hasPhys1))
 		{
-			// Inside tunnels or over bridges, trust the physical road surface instead of terrain height/holes
+			// Inside tunnels or over bridges, always trust the physical road/floor surface instead of terrain height/roof
 			z0 = hasPhys0 ? physZ0 : fromPos.z;
-			z1 = physZ1;
+			z1 = hasPhys1 ? physZ1 : z0;
 			const float surfSlope = (z1 - z0) / edgeLen;
 			if (surfSlope > maxUpSlope || surfSlope < -maxDropSlope)
 				return false;
@@ -5410,13 +5460,16 @@ namespace
 		return IsEdgeClear(fromPos, fromPos + dir * probeDist, halfWidth, maxUpSlope, maxDropSlope, pSkip);
 	}
 
-	// Pick the clearest open escape direction around 360 deg (biasing slightly toward preferredDir if clear)
+	// Pick the clearest open escape direction around 360 deg (biasing toward preferredDir, and strictly preferring roads in tunnels)
 	Vec3 FindClearestEscapeDir(const Vec3& fromPos, const Vec3& preferredDir, float maxUpSlope, float maxDropSlope, float preferSign, IPhysicalEntity* pSkip)
 	{
 		Vec3 bestDir(-preferredDir.y * preferSign, preferredDir.x * preferSign, 0.0f);
 		if (bestDir.len2() < 0.01f)
 			bestDir.Set(1.0f, 0.0f, 0.0f);
 		float bestScore = -1e30f;
+
+		const bool inTunnel = IsPosInTunnel(fromPos) && !g_roadBoxes.empty();
+		const float tunnelRoadMargin = 4.5f;
 
 		const int kDirs = 12;
 		const float kStep = 6.2831853f / static_cast<float>(kDirs);
@@ -5426,10 +5479,19 @@ namespace
 			const Vec3 d(cosf(ang), sinf(ang), 0.0f);
 			float hitDist = 8.0f;
 			Vec3 hitN(0.0f, 0.0f, 0.0f);
-			const bool clear = IsEdgeClear(fromPos, fromPos + d * 8.0f, 0.35f, maxUpSlope, maxDropSlope, pSkip, &hitN, &hitDist);
+			const Vec3 endPt = fromPos + d * 8.0f;
+			const bool clear = IsEdgeClear(fromPos, endPt, 0.35f, maxUpSlope, maxDropSlope, pSkip, &hitN, &hitDist);
 			const float distVal = clear ? 8.0f : min(hitDist, 8.0f);
 			const float align = (preferredDir.len2() > 0.01f) ? d.Dot(preferredDir) : 0.0f;
-			const float score = distVal + align * 1.2f;
+			float score = distVal + align * 1.2f;
+			if (inTunnel)
+			{
+				const Vec3 midPt = fromPos + d * 4.0f;
+				if (IsPointOnRoad(endPt.x, endPt.y, tunnelRoadMargin) && IsPointOnRoad(midPt.x, midPt.y, tunnelRoadMargin))
+					score += 12.0f;
+				else if (IsPointOnRoad(midPt.x, midPt.y, tunnelRoadMargin))
+					score += 6.0f;
+			}
 			if (score > bestScore)
 			{
 				bestScore = score;
@@ -5450,9 +5512,20 @@ namespace
 		if (desiredDir.len2() < 0.01f)
 			return desiredDir;
 
+		const bool inTunnel = IsPosInTunnel(fromPos) && !g_roadBoxes.empty();
+		const float roadMargin = 4.5f;
+		auto onRoadIfTunnel = [&](const Vec3& dir, float dist) -> bool
+		{
+			if (!inTunnel)
+				return true;
+			const Vec3 pt = fromPos + dir * dist;
+			return IsPointOnRoad(pt.x, pt.y, roadMargin);
+		};
+
 		Vec3 hitNormal(0.0f, 0.0f, 0.0f);
 		float hitDist = probeDist;
-		if (IsEdgeClear(fromPos, fromPos + desiredDir * probeDist, halfWidth, maxUpSlope, maxDropSlope, pSkip, &hitNormal, &hitDist))
+		if (onRoadIfTunnel(desiredDir, probeDist) &&
+			IsEdgeClear(fromPos, fromPos + desiredDir * probeDist, halfWidth, maxUpSlope, maxDropSlope, pSkip, &hitNormal, &hitDist))
 			return desiredDir;
 
 		if (pbBlocked)
@@ -5460,7 +5533,7 @@ namespace
 		if (pOutWallNormal)
 			*pOutWallNormal = hitNormal;
 
-		// If we hit a wall with a valid normal, prefer sliding parallel along the wall (pushed slightly off the wall)
+		// If we hit a wall with a valid normal, prefer sliding parallel along the wall (staying on road inside tunnels)
 		if (hitNormal.len2() > 0.01f)
 		{
 			const Vec3 t1(-hitNormal.y, hitNormal.x, 0.0f);
@@ -5469,6 +5542,10 @@ namespace
 			const Vec3 firstT = ((preferT1 ? t1 : t2) + hitNormal * 0.35f).GetNormalizedSafe(hitNormal);
 			const Vec3 secondT = ((preferT1 ? t2 : t1) + hitNormal * 0.35f).GetNormalizedSafe(hitNormal);
 
+			if (onRoadIfTunnel(firstT, 2.4f) && IsDirectionWalkable(fromPos, firstT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
+				return firstT;
+			if (onRoadIfTunnel(secondT, 2.4f) && IsDirectionWalkable(fromPos, secondT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
+				return secondT;
 			if (IsDirectionWalkable(fromPos, firstT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
 				return firstT;
 			if (IsDirectionWalkable(fromPos, secondT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
@@ -5479,24 +5556,28 @@ namespace
 				return secondT;
 		}
 
-		// Fan out across wider angles and pick the best clear direction (allow shorter probe in tight corners)
+		// Fan out across wider angles (prefer on-road directions when inside a tunnel)
 		static const float kAnglesRad[] = { 0.52f, 1.05f, 1.57f, 2.09f, 2.62f }; // 30, 60, 90, 120, 150 deg
 		const float passDists[2] = { probeDist, 1.5f };
-		for (int p = 0; p < 2; ++p)
+		for (int roadPass = inTunnel ? 0 : 1; roadPass < 2; ++roadPass)
 		{
-			const float passDist = passDists[p];
-			const float passHalfW = (passDist < 2.0f) ? 0.2f : (halfWidth * 0.85f);
-			for (float ang : kAnglesRad)
+			const bool requireRoad = (roadPass == 0);
+			for (int p = 0; p < 2; ++p)
 			{
-				const float s = sinf(ang);
-				const float c = cosf(ang);
-				const Vec3 d1(desiredDir.x * c - desiredDir.y * s * preferSign, desiredDir.x * s * preferSign + desiredDir.y * c, 0.0f);
-				const Vec3 d2(desiredDir.x * c + desiredDir.y * s * preferSign, -desiredDir.x * s * preferSign + desiredDir.y * c, 0.0f);
+				const float passDist = passDists[p];
+				const float passHalfW = (passDist < 2.0f) ? 0.2f : (halfWidth * 0.85f);
+				for (float ang : kAnglesRad)
+				{
+					const float s = sinf(ang);
+					const float c = cosf(ang);
+					const Vec3 d1(desiredDir.x * c - desiredDir.y * s * preferSign, desiredDir.x * s * preferSign + desiredDir.y * c, 0.0f);
+					const Vec3 d2(desiredDir.x * c + desiredDir.y * s * preferSign, -desiredDir.x * s * preferSign + desiredDir.y * c, 0.0f);
 
-				if (IsDirectionWalkable(fromPos, d1, passDist, passHalfW, maxUpSlope, maxDropSlope, pSkip))
-					return d1;
-				if (IsDirectionWalkable(fromPos, d2, passDist, passHalfW, maxUpSlope, maxDropSlope, pSkip))
-					return d2;
+					if ((!requireRoad || onRoadIfTunnel(d1, passDist)) && IsDirectionWalkable(fromPos, d1, passDist, passHalfW, maxUpSlope, maxDropSlope, pSkip))
+						return d1;
+					if ((!requireRoad || onRoadIfTunnel(d2, passDist)) && IsDirectionWalkable(fromPos, d2, passDist, passHalfW, maxUpSlope, maxDropSlope, pSkip))
+						return d2;
+				}
 			}
 		}
 
@@ -5505,9 +5586,15 @@ namespace
 		return FindClearestEscapeDir(fromPos, bias, maxUpSlope, maxDropSlope, preferSign, pSkip);
 	}
 
+	float GetAIMaxUpSlope()
+	{
+		const float angleDeg = g_pGameCVars ? clamp_tpl(g_pGameCVars->mp_aiMaxSteepAngle, 1.0f, 85.0f) : 20.0f;
+		return tanf(DEG2RAD(angleDeg));
+	}
+
 	// Fast receding-horizon 2D A* pathfinder using live terrain slope + player-colliding wall checks
-	// + enemy turret avoidance + road preference for distant goals (> 50m) to traverse tunnels/terrain holes
-	void BuildLocalAIPath(const Vec3& startPos, const Vec3& goalPos, int myTeam, IPhysicalEntity* pSkip, std::vector<Vec3>& outPath)
+	// + enemy turret avoidance + speed-weighted road network (normal paths = speed 1, roads = roadSpeed)
+	void BuildLocalAIPath(const Vec3& startPos, const Vec3& goalPos, int myTeam, float roadSpeed, bool isVehicle, IPhysicalEntity* pSkip, std::vector<Vec3>& outPath)
 	{
 		outPath.clear();
 		RefreshRoadCache();
@@ -5516,15 +5603,22 @@ namespace
 		toGoal.z = 0.0f;
 		const float goalDist = toGoal.GetLength();
 
-		const bool useRoads = (goalDist > 50.0f) && !g_roadBoxes.empty();
-		const float cellSize = useRoads ? 5.0f : 3.5f;
-		const float halfWidth = 0.45f;
-		const float maxUpSlope = 0.52f;
-		const float maxDropSlope = 0.95f;
+		const float effectiveRoadSpeed = max(roadSpeed, 0.1f);
+		const float maxPathSpeed = max(1.0f, effectiveRoadSpeed);
+		const bool inTunnel = IsPosInTunnel(startPos);
+		const bool restrictToRoads = inTunnel && !g_roadBoxes.empty();
+		const float roadMargin = isVehicle ? (inTunnel ? 5.5f : 4.0f) : (inTunnel ? 4.5f : 3.0f);
+		const bool useRoads = !g_roadBoxes.empty() && (restrictToRoads || fabsf(effectiveRoadSpeed - 1.0f) > 0.01f);
+		const bool startOnRoad = restrictToRoads && IsPointOnRoad(startPos.x, startPos.y, roadMargin);
+		const float cellSize = isVehicle ? 6.0f : ((inTunnel || goalDist > 50.0f) ? 5.0f : 3.5f);
+		const float halfWidth = isVehicle ? 1.5f : 0.45f;
+		const float aiMaxUpSlope = GetAIMaxUpSlope();
+		const float maxUpSlope = isVehicle ? min(aiMaxUpSlope, 0.40f) : aiMaxUpSlope;
+		const float maxDropSlope = isVehicle ? 0.55f : 0.95f;
 		const int kRadius = 22;
 		const int kDim = kRadius * 2 + 1;
 		const int kTotal = kDim * kDim;
-		const int kMaxExpansions = useRoads ? 600 : 480;
+		const int kMaxExpansions = inTunnel ? 800 : ((useRoads || isVehicle) ? 650 : 480);
 
 		if (goalDist < cellSize)
 		{
@@ -5544,20 +5638,20 @@ namespace
 		}
 
 		auto cellIndex = [&](int x, int y) -> int { return y * kDim + x; };
-		auto cellWorldPos = [&](int x, int y) -> Vec3
+		auto cellWorldPos = [&](int x, int y, float refZ) -> Vec3
 		{
 			const float wx = startPos.x + (x - kRadius) * cellSize;
 			const float wy = startPos.y + (y - kRadius) * cellSize;
-			float wz = startPos.z;
+			float wz = refZ;
 			float physZ = 0.0f;
-			if (IsPointOnRoad(wx, wy, 3.0f) && SamplePhysicalFloorZ(wx, wy, startPos.z, pSkip, physZ))
+			if ((inTunnel || IsPointOnRoad(wx, wy, roadMargin)) && SamplePhysicalFloorZ(wx, wy, refZ, pSkip, physZ))
 			{
 				wz = physZ;
 			}
-			else if (gEnv->p3DEngine)
+			else if (!inTunnel && gEnv->p3DEngine)
 			{
 				const float tz = gEnv->p3DEngine->GetTerrainElevation(wx, wy);
-				if (fabsf(tz - startPos.z) < 6.0f || tz > startPos.z - 2.0f)
+				if (fabsf(tz - refZ) < 6.0f)
 					wz = tz;
 			}
 			return Vec3(wx, wy, wz);
@@ -5567,11 +5661,12 @@ namespace
 			const float dx = static_cast<float>(gx - x);
 			const float dy = static_cast<float>(gy - y);
 			const float h = sqrtf(dx * dx + dy * dy);
-			return useRoads ? (h * 0.65f) : h;
+			return useRoads ? (h / maxPathSpeed) : h;
 		};
 
 		std::vector<float> gScore(kTotal, 1e30f);
 		std::vector<float> fScore(kTotal, 1e30f);
+		std::vector<float> cellZ(kTotal, startPos.z);
 		std::vector<int> parent(kTotal, -1);
 		std::vector<uint8> state(kTotal, 0); // 0=unseen, 1=open, 2=closed
 		std::vector<int> openList;
@@ -5581,6 +5676,7 @@ namespace
 		const int goalIdx = cellIndex(gx, gy);
 		gScore[startIdx] = 0.0f;
 		fScore[startIdx] = heuristic(kRadius, kRadius);
+		cellZ[startIdx] = startPos.z;
 		state[startIdx] = 1;
 		openList.push_back(startIdx);
 
@@ -5628,7 +5724,7 @@ namespace
 				bestIdx = curIdx;
 			}
 
-			const Vec3 curPos = (curIdx == startIdx) ? startPos : cellWorldPos(cx, cy);
+			const Vec3 curPos = (curIdx == startIdx) ? startPos : Vec3(startPos.x + (cx - kRadius) * cellSize, startPos.y + (cy - kRadius) * cellSize, cellZ[curIdx]);
 
 			for (int k = 0; k < 8; ++k)
 			{
@@ -5640,12 +5736,22 @@ namespace
 				if (state[nIdx] == 2)
 					continue;
 
-				const Vec3 nextPos = cellWorldPos(nx, ny);
+				const Vec3 nextPos = cellWorldPos(nx, ny, curPos.z);
+				const bool nextOnRoad = IsPointOnRoad(nextPos.x, nextPos.y, roadMargin);
+
+				// Inside a tunnel, stick 100% to the road network
+				if (restrictToRoads && startOnRoad && !nextOnRoad)
+					continue;
 
 				float baseCost = cost8[k];
-				if (useRoads)
+				if (restrictToRoads && !startOnRoad && !nextOnRoad)
 				{
-					baseCost *= IsPointOnRoad(nextPos.x, nextPos.y, 3.0f) ? 0.65f : 3.2f;
+					// Drifted slightly off-road inside a tunnel: strongly bias snapping back onto the road
+					baseCost *= 6.0f;
+				}
+				else if (useRoads && nextOnRoad)
+				{
+					baseCost /= effectiveRoadSpeed;
 				}
 				const float turretPenalty = GetEnemyTurretPenalty(nextPos, myTeam);
 				const float stepCost = baseCost + turretPenalty;
@@ -5653,22 +5759,26 @@ namespace
 				if (tentativeG >= gScore[nIdx])
 					continue;
 
-				// Allow a narrower shoulder clearance on the start node so a bot pressed against a wall can still plan away from it
-				const float edgeHalfW = (curIdx == startIdx) ? 0.15f : halfWidth;
+				// Allow a narrower shoulder clearance on the start node so a bot/vehicle pressed against a wall can still plan away
+				const float edgeHalfW = (curIdx == startIdx) ? (isVehicle ? 0.6f : 0.15f) : halfWidth;
 				if (!IsEdgeClear(curPos, nextPos, edgeHalfW, maxUpSlope, maxDropSlope, pSkip))
 					continue;
 
-				// Prevent diagonal corner-cutting through walls/brushes
+				// Prevent diagonal corner-cutting through walls/brushes (and off-road inside tunnels)
 				if (k >= 4)
 				{
-					const Vec3 adj1 = cellWorldPos(cx + dx8[k], cy);
-					const Vec3 adj2 = cellWorldPos(cx, cy + dy8[k]);
+					const Vec3 adj1 = cellWorldPos(cx + dx8[k], cy, curPos.z);
+					const Vec3 adj2 = cellWorldPos(cx, cy + dy8[k], curPos.z);
+					if (restrictToRoads && startOnRoad &&
+						(!IsPointOnRoad(adj1.x, adj1.y, roadMargin) || !IsPointOnRoad(adj2.x, adj2.y, roadMargin)))
+						continue;
 					if (!IsEdgeClear(curPos, adj1, edgeHalfW, maxUpSlope, maxDropSlope, pSkip) ||
 						!IsEdgeClear(curPos, adj2, edgeHalfW, maxUpSlope, maxDropSlope, pSkip))
 						continue;
 				}
 
 				parent[nIdx] = curIdx;
+				cellZ[nIdx] = nextPos.z;
 				gScore[nIdx] = tentativeG;
 				fScore[nIdx] = tentativeG + heuristic(nx, ny);
 				if (state[nIdx] == 0)
@@ -5685,7 +5795,7 @@ namespace
 		{
 			const int tx = trace % kDim;
 			const int ty = trace / kDim;
-			outPath.push_back(cellWorldPos(tx, ty));
+			outPath.push_back(Vec3(startPos.x + (tx - kRadius) * cellSize, startPos.y + (ty - kRadius) * cellSize, cellZ[trace]));
 			trace = parent[trace];
 		}
 
@@ -5727,25 +5837,217 @@ void CPlayer::ClearAIControl()
 	m_aiControlActive = false;
 }
 
-void CPlayer::FindAIPath(const Vec3& goalPos, int myTeam, std::vector<Vec3>& outPath)
+void CPlayer::FindAIPath(const Vec3& goalPos, int myTeam, float roadSpeed, bool isVehicle, std::vector<Vec3>& outPath)
 {
 	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
 	if (g_pGame && g_pGame->GetGameRules())
 		RefreshTurretHazards(g_pGame->GetGameRules(), nowTime);
-	BuildLocalAIPath(GetEntity()->GetWorldPos(), goalPos, myTeam, GetEntity()->GetPhysics(), outPath);
+
+	Vec3 startPos = GetEntity()->GetWorldPos();
+	IPhysicalEntity* pSkip = GetEntity()->GetPhysics();
+	if (IVehicle* pVeh = GetLinkedVehicle())
+	{
+		startPos = pVeh->GetEntity()->GetWorldPos();
+		if (IPhysicalEntity* pVehPhys = pVeh->GetEntity()->GetPhysics())
+			pSkip = pVehPhys;
+	}
+
+	BuildLocalAIPath(startPos, goalPos, myTeam, roadSpeed, isVehicle, pSkip, outPath);
 }
 
 Vec3 CPlayer::SteerAI(const Vec3& desiredDir, float preferSign, float probeDist, bool& outBlocked, Vec3& outWallNormal)
 {
+	IPhysicalEntity* pSkip = GetEntity()->GetPhysics();
+	Vec3 startPos = GetEntity()->GetWorldPos();
+	float halfWidth = 0.45f;
+	float maxUpSlope = GetAIMaxUpSlope();
+	float maxDropSlope = 0.95f;
+	if (IVehicle* pVeh = GetLinkedVehicle())
+	{
+		startPos = pVeh->GetEntity()->GetWorldPos();
+		if (IPhysicalEntity* pVehPhys = pVeh->GetEntity()->GetPhysics())
+			pSkip = pVehPhys;
+		halfWidth = 1.5f;
+		maxUpSlope = min(maxUpSlope, 0.40f);
+		maxDropSlope = 0.55f;
+	}
 	return SteerAroundObstaclesAndSlopes(
-		GetEntity()->GetWorldPos(), desiredDir, probeDist, 0.45f, 0.52f, 0.95f,
-		preferSign, GetEntity()->GetPhysics(), &outBlocked, &outWallNormal);
+		startPos, desiredDir, probeDist, halfWidth, maxUpSlope, maxDropSlope,
+		preferSign, pSkip, &outBlocked, &outWallNormal);
 }
 
 Vec3 CPlayer::FindAIEscapeDir(const Vec3& preferredDir, float preferSign)
 {
+	IPhysicalEntity* pSkip = GetEntity()->GetPhysics();
+	Vec3 startPos = GetEntity()->GetWorldPos();
+	if (IVehicle* pVeh = GetLinkedVehicle())
+	{
+		startPos = pVeh->GetEntity()->GetWorldPos();
+		if (IPhysicalEntity* pVehPhys = pVeh->GetEntity()->GetPhysics())
+			pSkip = pVehPhys;
+	}
 	return FindClearestEscapeDir(
-		GetEntity()->GetWorldPos(), preferredDir, 0.52f, 0.95f, preferSign, GetEntity()->GetPhysics());
+		startPos, preferredDir, GetAIMaxUpSlope(), 0.95f, preferSign, pSkip);
+}
+
+void CPlayer::SetAIAllowVehicles(bool allow)
+{
+	m_aiAllowVehicles = allow;
+	if (!allow)
+	{
+		m_aiDriving = false;
+		m_aiDriveSpeed = 0.0f;
+		m_aiDriveWantExit = true;
+	}
+}
+
+bool CPlayer::EnterAIVehicle(EntityId vehicleId, bool driverOnly)
+{
+	if (!gEnv->bServer || !m_aiAllowVehicles || GetHealth() <= 0 || m_stats.isRagDoll || GetLinkedVehicle())
+		return false;
+
+	IVehicleSystem* pVehSys = (g_pGame && g_pGame->GetIGameFramework()) ? g_pGame->GetIGameFramework()->GetIVehicleSystem() : nullptr;
+	IVehicle* pVehicle = pVehSys ? pVehSys->GetVehicle(vehicleId) : nullptr;
+	if (!pVehicle || pVehicle->IsDestroyed() || pVehicle->IsFlipped())
+		return false;
+
+	IVehicleMovement* pMove = pVehicle->GetMovement();
+	if (!pMove)
+		return false;
+
+	const IVehicleMovement::EVehicleMovementType moveType = pMove->GetMovementType();
+	if (moveType != IVehicleMovement::eVMT_Land && moveType != IVehicleMovement::eVMT_Amphibious)
+		return false;
+
+	// Never enter a vehicle locked to another owner (e.g. PowerStruggle bought/locked vehicle)
+	const EntityId ownerId = pVehicle->GetOwnerId();
+	if (ownerId != 0 && ownerId != GetEntityId())
+		return false;
+
+	// Never enter a vehicle that belongs to another team
+	if (CGameRules* pGR = g_pGame->GetGameRules())
+	{
+		const int myTeam = pGR->GetTeam(GetEntityId());
+		const int vehTeam = pGR->GetTeam(vehicleId);
+		if (vehTeam != 0 && vehTeam != myTeam)
+			return false;
+	}
+
+	const unsigned int seatCount = pVehicle->GetSeatCount();
+	IVehicleSeat* pTargetSeat = nullptr;
+
+	// Prefer an unlocked, unoccupied driver seat first
+	for (unsigned int i = 1; i <= seatCount; ++i)
+	{
+		IVehicleSeat* pSeat = pVehicle->GetSeatById(TVehicleSeatId(i));
+		if (pSeat && pSeat->IsDriver() && !pSeat->IsLocked() && pSeat->GetPassenger() == 0)
+		{
+			pTargetSeat = pSeat;
+			break;
+		}
+	}
+
+	// Optionally fall back to an open passenger/gunner seat when joining a friendly driver
+	if (!pTargetSeat && !driverOnly)
+	{
+		for (unsigned int i = 1; i <= seatCount; ++i)
+		{
+			IVehicleSeat* pSeat = pVehicle->GetSeatById(TVehicleSeatId(i));
+			if (pSeat && !pSeat->IsDriver() && !pSeat->IsLocked() && pSeat->GetPassenger() == 0)
+			{
+				pTargetSeat = pSeat;
+				break;
+			}
+		}
+	}
+
+	if (!pTargetSeat)
+		return false;
+
+	m_aiDriveWantExit = false;
+	m_aiDriving = false;
+	m_aiDriveSpeed = 0.0f;
+	const bool entered = pTargetSeat->Enter(GetEntityId(), false);
+	if (entered && pTargetSeat->IsDriver() && !pMove->IsPowered())
+	{
+		pMove->StartEngine(GetEntityId());
+	}
+	return entered;
+}
+
+bool CPlayer::ExitAIVehicle(bool force)
+{
+	m_aiDriving = false;
+	m_aiDriveSpeed = 0.0f;
+	m_aiDriveWantExit = false;
+
+	IVehicle* pVehicle = GetLinkedVehicle();
+	if (!pVehicle)
+		return false;
+
+	IVehicleSeat* pSeat = pVehicle->GetSeatForPassenger(GetEntityId());
+	if (!pSeat)
+		return false;
+
+	const bool wasDriver = pSeat->IsDriver();
+	if (wasDriver)
+		ReleaseAIVehicleControl(pVehicle, GetEntityId());
+
+	bool exited = pSeat->Exit(false, force);
+	if (!exited && !force)
+		exited = pSeat->Exit(false, true);
+
+	if (exited && wasDriver)
+		ReleaseAIVehicleControl(pVehicle, GetEntityId());
+
+	return exited;
+}
+
+void CPlayer::SetAIDriveControl(const Vec3& targetPos, float desiredSpeed, bool wantExit)
+{
+	m_aiDriveTarget = targetPos;
+	m_aiDriveSpeed = desiredSpeed;
+	m_aiDriveWantExit = wantExit;
+	m_aiDriving = !wantExit;
+}
+
+bool CPlayer::GetAIVehicleInfo(EntityId vehicleId, bool& outIsLand, bool& outIsDestroyed, bool& outIsFlipped, bool& outIsLocked, int& outTeamId, EntityId& outDriverId, bool& outHasFreeDriverSeat, bool& outHasFreePassengerSeat, float& outSpeed) const
+{
+	IVehicleSystem* pVehSys = (g_pGame && g_pGame->GetIGameFramework()) ? g_pGame->GetIGameFramework()->GetIVehicleSystem() : nullptr;
+	IVehicle* pVehicle = pVehSys ? pVehSys->GetVehicle(vehicleId) : nullptr;
+	if (!pVehicle)
+		return false;
+
+	IVehicleMovement* pMove = pVehicle->GetMovement();
+	outIsLand = pMove && (pMove->GetMovementType() == IVehicleMovement::eVMT_Land || pMove->GetMovementType() == IVehicleMovement::eVMT_Amphibious);
+	outIsDestroyed = pVehicle->IsDestroyed();
+	outIsFlipped = pVehicle->IsFlipped();
+	const EntityId ownerId = pVehicle->GetOwnerId();
+	outIsLocked = (ownerId != 0 && ownerId != GetEntityId());
+	outTeamId = 0;
+	if (CGameRules* pGR = g_pGame->GetGameRules())
+		outTeamId = pGR->GetTeam(vehicleId);
+	outSpeed = pVehicle->GetStatus().speed;
+	outDriverId = 0;
+	outHasFreeDriverSeat = false;
+	outHasFreePassengerSeat = false;
+
+	if (IActor* pDriver = pVehicle->GetDriver())
+		outDriverId = pDriver->GetEntityId();
+
+	const unsigned int seatCount = pVehicle->GetSeatCount();
+	for (unsigned int i = 1; i <= seatCount; ++i)
+	{
+		IVehicleSeat* pSeat = pVehicle->GetSeatById(TVehicleSeatId(i));
+		if (!pSeat || pSeat->IsLocked() || pSeat->GetPassenger() != 0)
+			continue;
+		if (pSeat->IsDriver())
+			outHasFreeDriverSeat = true;
+		else
+			outHasFreePassengerSeat = true;
+	}
+
+	return true;
 }
 
 Vec3 CPlayer::ApplyAITurretAvoidance(const Vec3& moveDir, int myTeam)
@@ -5802,16 +6104,45 @@ void CPlayer::UpdateServerAI(float frameTime)
 	IItem* pCurItem = GetCurrentItem();
 	IWeapon* pWeapon = pCurItem ? pCurItem->GetIWeapon() : nullptr;
 
-	// AI Grunts are never allowed inside vehicles in multiplayer
+	// Handle AI inside a vehicle (drive if allowed & driver seat, otherwise exit when disabled/destroyed/requested)
 	if (IVehicle* pLinkedVeh = GetLinkedVehicle())
 	{
 		if (m_aiFiring && pWeapon)
 			pWeapon->StopFire();
 		m_aiFiring = false;
-		if (IVehicleSeat* pSeat = pLinkedVeh->GetSeatForPassenger(GetEntityId()))
-			pSeat->Exit(false, true);
 		m_bSprinting = false;
 		m_actions &= ~ACTION_SPRINT;
+
+		IVehicleSeat* pSeat = pLinkedVeh->GetSeatForPassenger(GetEntityId());
+		if (!m_aiAllowVehicles || GetHealth() <= 0 || m_stats.isRagDoll || m_stats.isFrozen.Value()
+			|| pLinkedVeh->IsDestroyed() || pLinkedVeh->IsFlipped() || m_aiDriveWantExit)
+		{
+			m_aiDriving = false;
+			m_aiDriveSpeed = 0.0f;
+			m_aiDriveWantExit = false;
+			const bool wasDriver = pSeat && pSeat->IsDriver();
+			if (wasDriver)
+				ReleaseAIVehicleControl(pLinkedVeh, GetEntityId());
+			if (pSeat)
+				pSeat->Exit(false, true);
+			if (wasDriver)
+				ReleaseAIVehicleControl(pLinkedVeh, GetEntityId());
+			return;
+		}
+
+		if (pSeat && pSeat->IsDriver() && m_aiDriving)
+		{
+			if (IVehicleMovement* pMove = pLinkedVeh->GetMovement())
+			{
+				if (!pMove->IsPowered())
+					pMove->StartEngine(GetEntityId());
+
+				CMovementRequest mr;
+				mr.SetMoveTarget(m_aiDriveTarget);
+				mr.SetDesiredSpeed(m_aiDriveSpeed);
+				pMove->RequestMovement(mr);
+			}
+		}
 		return;
 	}
 
