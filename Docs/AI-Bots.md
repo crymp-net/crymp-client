@@ -44,7 +44,7 @@ Exposed in `Code/CryGame/Actors/ScriptBind_Actor.cpp` (server-only, backed by `C
 | :--- | :--- | :--- |
 | `SetAIControl` | `(moveDir, lookPos, aimPos, firePos, hasFireTarget, wantFire, wantSprint, wantJump)` | Pushes desired movement/look/aim/fire state to the C++ executor (`UpdateServerAI`). |
 | `ClearAIControl` | `()` | Clears active AI control and stops movement/firing. |
-| `FindAIPath` | `(goalPos, teamId)` → `{ {x,y,z}, ... }` | Receding-horizon 2D A\* (`3.5m` cell, `±22` grid, `480` expansions) using terrain slope, water, player-collision raycasts, and enemy AutoTurret soft penalties. |
+| `FindAIPath` | `(goalPos, teamId)` → `{ {x,y,z}, ... }` | Receding-horizon 2D A\* using terrain slope, water, player-collision raycasts, physical tunnel/bridge floor probing, and enemy AutoTurret soft penalties. For distant goals (`> 50m`), switches to a `5.0m` cell (`±22` grid, `600` expansions) and weights `eERType_RoadObject_NEW` roads (`0.65×` on-road vs. `3.2×` off-road) so bots follow roads through tunnels and terrain holes. |
 | `SteerAI` | `(desiredDir, preferSign, probeDist)` → `steerDir, blocked, wallNormal` | Multi-height obstacle & slope steering with wall-normal tangent sliding and corner fallback. |
 | `FindAIEscapeDir` | `(preferredDir, preferSign)` → `escapeDir` | Picks the longest clear ray across 12 directions (360°), biased toward `preferredDir`. |
 | `ApplyAITurretAvoidance` | `(moveDir, teamId)` → `adjustedDir` | Actively pushes bots away from cached enemy `AutoTurret` / `AutoTurretAA` kill zones. |

@@ -5203,6 +5203,81 @@ namespace
 		return outDir;
 	}
 
+	// =========================================================================
+	// Cached road sector AABBs extracted from I3DEngine (eERType_RoadObject_NEW)
+	// =========================================================================
+	struct SRoadBox
+	{
+		float minX, minY, maxX, maxY;
+	};
+
+	std::vector<SRoadBox> g_roadBoxes;
+	std::string g_roadCacheLevel;
+
+	void RefreshRoadCache()
+	{
+		if (!gEnv->p3DEngine || !gEnv->pGame || !gEnv->pGame->GetIGameFramework())
+			return;
+
+		const char* levelName = gEnv->pGame->GetIGameFramework()->GetLevelName();
+		const std::string curLevel = levelName ? levelName : "";
+		if (curLevel == g_roadCacheLevel && !curLevel.empty())
+			return;
+
+		g_roadCacheLevel = curLevel;
+		g_roadBoxes.clear();
+
+		const uint32 count = gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nullptr);
+		if (count == 0)
+			return;
+
+		std::vector<IRenderNode*> nodes(count, nullptr);
+		gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nodes.data());
+
+		g_roadBoxes.reserve(count);
+		for (IRenderNode* pNode : nodes)
+		{
+			if (!pNode)
+				continue;
+			const AABB bb = pNode->GetBBox();
+			if (bb.IsReset())
+				continue;
+			g_roadBoxes.push_back({ bb.min.x, bb.min.y, bb.max.x, bb.max.y });
+		}
+	}
+
+	bool IsPointOnRoad(float x, float y, float margin)
+	{
+		for (const SRoadBox& rb : g_roadBoxes)
+		{
+			if (x >= rb.minX - margin && x <= rb.maxX + margin &&
+				y >= rb.minY - margin && y <= rb.maxY + margin)
+				return true;
+		}
+		return false;
+	}
+
+	// Probes physical ground/tunnel-floor/bridge height straight down near refZ (handles terrain holes & tunnels)
+	bool SamplePhysicalFloorZ(float x, float y, float refZ, IPhysicalEntity* pSkip, float& outZ)
+	{
+		if (!gEnv->pPhysicalWorld)
+			return false;
+		const unsigned int objFlags = ent_static | ent_rigid | ent_sleeping_rigid | ent_terrain;
+		const int rayFlags = (geom_colltype_player << rwi_colltype_bit) | rwi_stop_at_pierceable | rwi_ignore_noncolliding;
+		IPhysicalEntity** ppSkip = pSkip ? &pSkip : nullptr;
+		const int nSkip = pSkip ? 1 : 0;
+
+		ray_hit hit;
+		const Vec3 start(x, y, refZ + 2.5f);
+		const Vec3 dir(0.0f, 0.0f, -6.0f);
+		if (gEnv->pPhysicalWorld->RayWorldIntersection(start, dir, objFlags, rayFlags, &hit, 1, ppSkip, nSkip) != 0)
+		{
+			outZ = hit.pt.z;
+			return true;
+		}
+		return false;
+	}
+
 	bool IsEdgeClear(const Vec3& fromPos, const Vec3& toPos, float halfWidth, float maxUpSlope, float maxDropSlope, IPhysicalEntity* pSkip, Vec3* pOutHitNormal = nullptr, float* pOutHitDist = nullptr)
 	{
 		if (pOutHitNormal)
@@ -5219,33 +5294,63 @@ namespace
 		const Vec3 dir = delta / edgeLen;
 		const Vec3 side(-dir.y, dir.x, 0.0f);
 
-		float hFrom = fromPos.z;
-		float hTo = toPos.z;
-		if (I3DEngine* pEngine = gEnv->p3DEngine)
+		float z0 = fromPos.z;
+		float z1 = toPos.z;
+		const bool toOnRoad = IsPointOnRoad(toPos.x, toPos.y, 2.5f);
+		const Vec3 midPt = (fromPos + toPos) * 0.5f;
+		const bool midOnRoad = IsPointOnRoad(midPt.x, midPt.y, 2.5f);
+
+		float physZ0 = 0.0f, physZ1 = 0.0f;
+		const bool hasPhys0 = SamplePhysicalFloorZ(fromPos.x, fromPos.y, fromPos.z, pSkip, physZ0);
+		const bool hasPhys1 = SamplePhysicalFloorZ(toPos.x, toPos.y, hasPhys0 ? physZ0 : fromPos.z, pSkip, physZ1);
+
+		if (toOnRoad && hasPhys1)
 		{
-			hFrom = pEngine->GetTerrainElevation(fromPos.x, fromPos.y);
-			hTo = pEngine->GetTerrainElevation(toPos.x, toPos.y);
-
-			const Vec3 midPt = (fromPos + toPos) * 0.5f;
-			const float hMid = pEngine->GetTerrainElevation(midPt.x, midPt.y);
-
-			const float waterTo = pEngine->GetWaterLevel(&toPos);
-			const float waterMid = pEngine->GetWaterLevel(&midPt);
-			if (hTo < waterTo - 0.65f || hMid < waterMid - 0.65f)
-				return false;
-
-			const float upSlope1 = (hMid - hFrom) / (edgeLen * 0.5f);
-			const float upSlope2 = (hTo - hMid) / (edgeLen * 0.5f);
-			const float upSlopeFull = (hTo - hFrom) / edgeLen;
-			if (upSlope1 > maxUpSlope || upSlope2 > maxUpSlope || upSlopeFull > maxUpSlope)
-				return false;
-			if (upSlope1 < -maxDropSlope || upSlope2 < -maxDropSlope || upSlopeFull < -maxDropSlope)
+			// Inside tunnels or over bridges, trust the physical road surface instead of terrain height/holes
+			z0 = hasPhys0 ? physZ0 : fromPos.z;
+			z1 = physZ1;
+			const float surfSlope = (z1 - z0) / edgeLen;
+			if (surfSlope > maxUpSlope || surfSlope < -maxDropSlope)
 				return false;
 		}
+		else if (I3DEngine* pEngine = gEnv->p3DEngine)
+		{
+			const float hFrom = pEngine->GetTerrainElevation(fromPos.x, fromPos.y);
+			const float hTo = pEngine->GetTerrainElevation(toPos.x, toPos.y);
+			const float hMid = pEngine->GetTerrainElevation(midPt.x, midPt.y);
 
-		// Use the actual surface elevation (terrain or floor if higher indoors)
-		const float z0 = max(fromPos.z, hFrom);
-		const float z1 = max(toPos.z, hTo);
+			// If physical floor differs from terrain (tunnel/bridge/indoor floor), prefer the physical floor
+			const bool usePhysSurface = (hasPhys0 && hasPhys1 && (fabsf(hFrom - physZ0) > 2.5f || fabsf(hTo - physZ1) > 2.5f));
+			if (usePhysSurface)
+			{
+				z0 = physZ0;
+				z1 = physZ1;
+				const float surfSlope = (z1 - z0) / edgeLen;
+				if (surfSlope > maxUpSlope || surfSlope < -maxDropSlope)
+					return false;
+			}
+			else
+			{
+				if (!midOnRoad && !toOnRoad)
+				{
+					const float waterTo = pEngine->GetWaterLevel(&toPos);
+					const float waterMid = pEngine->GetWaterLevel(&midPt);
+					if (hTo < waterTo - 0.65f || hMid < waterMid - 0.65f)
+						return false;
+				}
+
+				const float upSlope1 = (hMid - hFrom) / (edgeLen * 0.5f);
+				const float upSlope2 = (hTo - hMid) / (edgeLen * 0.5f);
+				const float upSlopeFull = (hTo - hFrom) / edgeLen;
+				if (upSlope1 > maxUpSlope || upSlope2 > maxUpSlope || upSlopeFull > maxUpSlope)
+					return false;
+				if (upSlope1 < -maxDropSlope || upSlope2 < -maxDropSlope || upSlopeFull < -maxDropSlope)
+					return false;
+
+				z0 = max(fromPos.z, hFrom);
+				z1 = max(toPos.z, hTo);
+			}
+		}
 		const unsigned int objFlags = ent_static | ent_rigid | ent_sleeping_rigid | ent_terrain;
 		// Match CryEngine 2 player movement collision flags (ignores foliage/triggers/ray-only proxies)
 		const int rayFlags = (geom_colltype_player << rwi_colltype_bit) | rwi_stop_at_pierceable | rwi_ignore_noncolliding;
@@ -5400,23 +5505,27 @@ namespace
 		return FindClearestEscapeDir(fromPos, bias, maxUpSlope, maxDropSlope, preferSign, pSkip);
 	}
 
-	// Fast receding-horizon 2D A* pathfinder using live terrain slope + player-colliding wall checks + enemy turret avoidance
+	// Fast receding-horizon 2D A* pathfinder using live terrain slope + player-colliding wall checks
+	// + enemy turret avoidance + road preference for distant goals (> 50m) to traverse tunnels/terrain holes
 	void BuildLocalAIPath(const Vec3& startPos, const Vec3& goalPos, int myTeam, IPhysicalEntity* pSkip, std::vector<Vec3>& outPath)
 	{
 		outPath.clear();
+		RefreshRoadCache();
 
-		const float cellSize = 3.5f;
+		Vec3 toGoal = goalPos - startPos;
+		toGoal.z = 0.0f;
+		const float goalDist = toGoal.GetLength();
+
+		const bool useRoads = (goalDist > 50.0f) && !g_roadBoxes.empty();
+		const float cellSize = useRoads ? 5.0f : 3.5f;
 		const float halfWidth = 0.45f;
 		const float maxUpSlope = 0.52f;
 		const float maxDropSlope = 0.95f;
 		const int kRadius = 22;
 		const int kDim = kRadius * 2 + 1;
 		const int kTotal = kDim * kDim;
-		const int kMaxExpansions = 480;
+		const int kMaxExpansions = useRoads ? 600 : 480;
 
-		Vec3 toGoal = goalPos - startPos;
-		toGoal.z = 0.0f;
-		const float goalDist = toGoal.GetLength();
 		if (goalDist < cellSize)
 		{
 			outPath.push_back(goalPos);
@@ -5440,7 +5549,12 @@ namespace
 			const float wx = startPos.x + (x - kRadius) * cellSize;
 			const float wy = startPos.y + (y - kRadius) * cellSize;
 			float wz = startPos.z;
-			if (gEnv->p3DEngine)
+			float physZ = 0.0f;
+			if (IsPointOnRoad(wx, wy, 3.0f) && SamplePhysicalFloorZ(wx, wy, startPos.z, pSkip, physZ))
+			{
+				wz = physZ;
+			}
+			else if (gEnv->p3DEngine)
 			{
 				const float tz = gEnv->p3DEngine->GetTerrainElevation(wx, wy);
 				if (fabsf(tz - startPos.z) < 6.0f || tz > startPos.z - 2.0f)
@@ -5452,7 +5566,8 @@ namespace
 		{
 			const float dx = static_cast<float>(gx - x);
 			const float dy = static_cast<float>(gy - y);
-			return sqrtf(dx * dx + dy * dy);
+			const float h = sqrtf(dx * dx + dy * dy);
+			return useRoads ? (h * 0.65f) : h;
 		};
 
 		std::vector<float> gScore(kTotal, 1e30f);
@@ -5527,8 +5642,13 @@ namespace
 
 				const Vec3 nextPos = cellWorldPos(nx, ny);
 
+				float baseCost = cost8[k];
+				if (useRoads)
+				{
+					baseCost *= IsPointOnRoad(nextPos.x, nextPos.y, 3.0f) ? 0.65f : 3.2f;
+				}
 				const float turretPenalty = GetEnemyTurretPenalty(nextPos, myTeam);
-				const float stepCost = cost8[k] + turretPenalty;
+				const float stepCost = baseCost + turretPenalty;
 				const float tentativeG = gScore[curIdx] + stepCost;
 				if (tentativeG >= gScore[nIdx])
 					continue;
