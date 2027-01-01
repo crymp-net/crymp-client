@@ -5483,7 +5483,7 @@ namespace
 			}
 		}
 
-		// 2. Reconstruct tunnel floors (`roundtunnel` below terrain) and bridge decks (`bridge` >= 1.5m above terrain)
+		// 2. Reconstruct tunnel floors (`roundtunnel`) and bridge decks (`bridge`)
 		size_t totalTunnelTris = 0;
 		size_t totalBridgeTris = 0;
 		const uint32 brushCount = gEnv->p3DEngine->GetObjectsByType(eERType_Brush, nullptr);
@@ -5512,13 +5512,7 @@ namespace
 				if (!matchTunnel && !matchBridge)
 					continue;
 
-				const AABB wsBB = pNode->GetBBox();
-				if (wsBB.IsReset())
-					continue;
-				const Vec3 bbCenter = wsBB.GetCenter();
-				const float terrainZ = gEnv->p3DEngine->GetTerrainElevation(bbCenter.x, bbCenter.y);
-
-				if (matchTunnel && bbCenter.z < terrainZ)
+				if (matchTunnel)
 				{
 					STunnelBrush tb;
 					ExtractRoadBrushFloor(pNode, tb, false);
@@ -5528,7 +5522,7 @@ namespace
 						g_tunnelBrushes.push_back(std::move(tb));
 					}
 				}
-				else if (matchBridge && bbCenter.z >= terrainZ + 1.5f)
+				else if (matchBridge)
 				{
 					STunnelBrush bb;
 					ExtractRoadBrushFloor(pNode, bb, true);
