@@ -64,11 +64,13 @@ BAI.config = {
 	maxSquadSize              = 3,     -- Never exceed 3 bots per squad
 	maxSquadsPerObjective     = 2,     -- Max friendly squads assigned to the same objective (non-FFA)
 	ffaSpawnArriveDist        = 8.0,   -- Pick next random SpawnGroup in InstantAction when leader is this close
+	captureRoleWeight         = 2.0,   -- Bias toward "capture" over "offensive" (~2:1 ratio while objectives remain)
 	roleMinDuration           = 22.0,  -- Seconds before re-evaluating squad orders
 	roleStaggerMod            = 10,    -- Per-squad stagger added to role duration
-	factoryBonusScore         = 80.0,  -- Score discount for Factory objectives
+	captureObjectiveBonus     = 180.0, -- Extra score discount on objectives for "capture" squads
+	factoryBonusScore         = 140.0, -- Score discount for Factory objectives
 	offensiveEnemyObjBonus    = 120.0, -- Extra discount on enemy-owned objectives for offensive squads
-	turretHazardPenalty       = 120.0, -- Penalty on objectives guarded by enemy AutoTurrets
+	turretHazardPenalty       = 90.0,  -- Penalty on objectives guarded by enemy AutoTurrets
 	squadSpreadPenalty        = 400.0, -- Penalty if another friendly squad targets the same objective
 
 	-- Friendly player approach ("spot within 25m -> walk 20m toward player")
@@ -108,11 +110,8 @@ BAI.config = {
 	escapeDuration            = 1.1,
 	emptyPathEscapeDuration   = 1.0,
 
-	-- PowerStruggle objective capture defaults
+	-- PowerStruggle objective capture defaults (timing/requirements come from native MakeCapturable)
 	defaultCaptureRadius      = 18.0,
-	defaultFactoryCaptureTime = 15.0,
-	defaultBunkerCaptureTime  = 12.0,
-	captureStepRpcInterval    = 0.5,
 
 	-- Equipment & fallback skins (overridden by SafeWriting.Settings.AISkins)
 	weapons = {
@@ -413,6 +412,9 @@ function BAI:EquipAndEnableBot(bot, teamId)
 	if bot.TriggerEvent then
 		bot:TriggerEvent(AIEVENT_ENABLE)
 	end
+	if ENTITY_FLAG_TRIGGER_AREAS and bot.SetFlags then
+		bot:SetFlags(ENTITY_FLAG_TRIGGER_AREAS, 0)
+	end
 	if teamId == 1 or teamId == 2 then
 		g_gameRules.game:SetTeam(teamId, bot.id)
 		if AI and AI.ChangeParameter then
@@ -468,10 +470,31 @@ function BAI:SpawnBot(teamId, pos, dir)
 	return grunt
 end
 
---- Removes a bot entity and cleans up its managed & planning state.
+--- Removes a bot entity and cleans up its managed, planning, and objective-inside state.
 function BAI:RemoveBot(botId)
 	self.managedBots[botId] = nil
 	self.botState[botId] = nil
+	if botId then
+		for groupId, tracked in pairs(self.captureState) do
+			if tracked[botId] then
+				tracked[botId] = nil
+				local ent = System.GetEntity(groupId)
+				if ent and ent.inside then
+					local botEnt = System.GetEntity(botId)
+					local areaId = (ent.Properties and ent.Properties.captureAreaId) or 0
+					if botEnt and ent.Server and type(ent.Server.OnLeaveArea) == "function" then
+						ent.Server.OnLeaveArea(ent, botEnt, areaId)
+					else
+						for i = #ent.inside, 1, -1 do
+							if ent.inside[i] == botId then
+								table.remove(ent.inside, i)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
 	if botId and System.GetEntity(botId) then
 		System.RemoveEntity(botId)
 	end
@@ -873,15 +896,15 @@ function BAI:UpdateSquadOrders(sq, leaderEnt, leaderPos, now)
 
 	local chosenRole = "offensive"
 	if hasUncaptured then
-		local roles = { "capture", "offensive" }
-		local pref = ((sq.id + sq.orderEpoch) % 2) + 1
-		local bestCount = 1e9
-		for i = 0, 1 do
-			local r = roles[((pref - 1 + i) % 2) + 1]
-			if counts[r] < bestCount then
-				bestCount = counts[r]
-				chosenRole = r
-			end
+		-- Weight "capture" higher than "offensive" (default 2:1) so squads prioritize objectives
+		local capRatio = counts.capture / math.max(0.1, self.config.captureRoleWeight)
+		local offRatio = counts.offensive
+		if capRatio < offRatio then
+			chosenRole = "capture"
+		elseif offRatio < capRatio then
+			chosenRole = "offensive"
+		else
+			chosenRole = (((sq.id + sq.orderEpoch) % 3) == 0) and "offensive" or "capture"
 		end
 	end
 
@@ -913,7 +936,9 @@ function BAI:UpdateSquadOrders(sq, leaderEnt, leaderPos, now)
 					if ent.class == "Factory" then
 						score = score - self.config.factoryBonusScore
 					end
-					if chosenRole == "offensive" and gTeam ~= 0 then
+					if chosenRole == "capture" then
+						score = score - self.config.captureObjectiveBonus
+					elseif chosenRole == "offensive" and gTeam ~= 0 then
 						score = score - self.config.offensiveEnemyObjBonus
 					end
 					if leaderEnt.actor and leaderEnt.actor:IsPointGuardedByEnemyTurret(gPos, myTeam) then
@@ -1426,11 +1451,53 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 end
 
 -- =============================================================================
--- PowerStruggle objective capture for AI Grunts
+-- PowerStruggle objective capture for AI Grunts (native MakeCapturable integration)
 -- =============================================================================
+-- See Internals/GameRules/PowerStruggleUtils.lua (`MakeCapturable`):
+--   * Native `entity.Server:OnEnterArea` / `OnLeaveArea` maintain `entity.inside`.
+--   * Native `entity:UpdateCapture(frameTime)` checks `not IsDead()`,
+--     `actor:GetSpectatorMode() == 0`, and `GetTeam(id)` with NO `IsPlayer()` check!
+--   * When BOTH teams are in `entity.inside` (any mix of Players and Grunts),
+--     native `UpdateCapture` automatically calls `SetContested(true)` and blocks
+--     both sides symmetrically.
+--   * The only player-only assumptions are `AwardPPCount` (`ClPP`) and
+--     `AwardCPCount` (`ClRank`) inside `entity:Capture`, which send RMIs to
+--     `actor:GetChannel()`. We guard those to skip channel <= 0.
 
---- Advances capture/uncapture on stock Factory and SpawnGroup objectives when Grunts enter.
--- Player-only captures are left completely untouched for Crysis's stock entity scripts.
+--- Wraps `AwardPPCount` / `AwardCPCount` once on `g_gameRules` so Grunts inside
+-- `entity.inside` during `entity:Capture` never trigger `RMI No such server channel 0`.
+function BAI:EnsureGameRulesGuards()
+	if not g_gameRules or g_gameRules.class ~= "PowerStruggle" or g_gameRules._baiPPCPGuarded then
+		return
+	end
+	g_gameRules._baiPPCPGuarded = true
+
+	if type(g_gameRules.AwardPPCount) == "function" then
+		local origAwardPP = g_gameRules.AwardPPCount
+		g_gameRules.AwardPPCount = function(rulesSelf, playerId, amount, why)
+			local ent = playerId and System.GetEntity(playerId)
+			if not ent or not ent.actor or (ent.actor:GetChannel() or 0) <= 0 then
+				return
+			end
+			return origAwardPP(rulesSelf, playerId, amount, why)
+		end
+	end
+
+	if type(g_gameRules.AwardCPCount) == "function" then
+		local origAwardCP = g_gameRules.AwardCPCount
+		g_gameRules.AwardCPCount = function(rulesSelf, playerId, amount)
+			local ent = playerId and System.GetEntity(playerId)
+			if not ent or not ent.actor or (ent.actor:GetChannel() or 0) <= 0 then
+				return
+			end
+			return origAwardCP(rulesSelf, playerId, amount)
+		end
+	end
+end
+
+--- Syncs living AI Grunts into each capturable Factory/SpawnGroup's native `entity.inside`
+-- list via `OnEnterArea` / `OnLeaveArea` so Crysis's stock `MakeCapturable` state machine
+-- handles capture, uncapture, contest, links, flags, status boards, and alerts natively.
 function BAI:UpdateObjectiveCapture()
 	if not self:IsEnabled() then
 		return
@@ -1442,6 +1509,8 @@ function BAI:UpdateObjectiveCapture()
 		return
 	end
 
+	self:EnsureGameRulesGuards()
+
 	local now = _time or 0
 	self.lastCaptureTime = self.lastCaptureTime or now
 	local dt = now - self.lastCaptureTime
@@ -1449,9 +1518,6 @@ function BAI:UpdateObjectiveCapture()
 		return
 	end
 	self.lastCaptureTime = now
-	if dt > 1.0 then
-		dt = 1.0
-	end
 
 	local groups = g_gameRules.game:GetSpawnGroups()
 	if not groups then
@@ -1461,156 +1527,69 @@ function BAI:UpdateObjectiveCapture()
 	local defGroup1 = g_gameRules.game:GetTeamDefaultSpawnGroup(1)
 	local defGroup2 = g_gameRules.game:GetTeamDefaultSpawnGroup(2)
 
-	local function callClientRpc(ent, method, ...)
-		if ent and ent.Client and ent.Client[method] and ent.allClients and ent.allClients[method] then
-			pcall(ent.allClients[method], ent.allClients, ...)
-		end
-	end
-
-	local function callRuleCallback(method, ...)
-		if g_gameRules and g_gameRules.Server and g_gameRules.Server[method] then
-			pcall(g_gameRules.Server[method], g_gameRules.Server, ...)
-		end
-	end
-
 	for _, groupId in pairs(groups) do
 		if groupId ~= defGroup1 and groupId ~= defGroup2 then
 			local ent = System.GetEntity(groupId)
-			if ent and not ent.isLDCapturable and not ent.vehicle
-				and (ent.class == "Factory" or ent.class == "SpawnGroup")
-				and not (ent.Properties and ent.Properties.bCapturable == 0) then
+			if ent and ent.capturable and ent.inside and ent.Server
+				and type(ent.Server.OnEnterArea) == "function"
+				and type(ent.Server.OnLeaveArea) == "function"
+				and not ent.isLDCapturable and not ent.vehicle then
 
+				local areaId = (ent.Properties and ent.Properties.captureAreaId) or 0
 				local pos = ent:GetWorldPos()
-				local radius = tonumber(ent.Properties and (ent.Properties.fRadius or ent.Properties.nCaptureAreaRadius)) or self.config.defaultCaptureRadius
-				local captureTime = tonumber(ent.Properties and (ent.Properties.nCaptureTime or ent.Properties.fCaptureTime))
-					or ((ent.class == "Factory") and self.config.defaultFactoryCaptureTime or self.config.defaultBunkerCaptureTime)
+				local radius = tonumber(ent.Properties and (ent.Properties.fRadius or ent.Properties.nCaptureAreaRadius))
+					or self.config.defaultCaptureRadius
 
-				local gruntCount = { 0, 0 }
-				local totalCount = { 0, 0 }
+				local tracked = self.captureState[groupId]
+				if not tracked then
+					tracked = {}
+					self.captureState[groupId] = tracked
+				end
 
+				-- Find all living team Grunts currently inside the objective area
+				local present = {}
 				local grunts = System.GetEntitiesInSphereByClass(pos, radius, "Grunt")
 				if grunts then
 					for _, g in ipairs(grunts) do
 						if g and g.actor and not g:IsDead() and math.abs(g:GetWorldPos().z - pos.z) <= 10.0 then
 							local t = g_gameRules.game:GetTeam(g.id) or 0
 							if t == 1 or t == 2 then
-								gruntCount[t] = gruntCount[t] + 1
-								totalCount[t] = totalCount[t] + 1
+								present[g.id] = g
+								if not tracked[g.id] then
+									tracked[g.id] = true
+									ent.Server.OnEnterArea(ent, g, areaId)
+								end
 							end
 						end
 					end
 				end
 
-				local st = self.captureState[groupId]
-
-				-- No Grunts inside -> hand control back to stock Factory/SpawnGroup scripts
-				if gruntCount[1] == 0 and gruntCount[2] == 0 then
-					if st and st.active then
-						if st.mode == "uncapture" then
-							callClientRpc(ent, "ClCancelUncapture")
-							callRuleCallback("OnCancelUncapture", ent)
-						elseif st.mode == "capture" then
-							callClientRpc(ent, "ClCancelCapture")
-							callRuleCallback("OnCancelCapture", ent)
-						end
-						if st.contested then
-							callRuleCallback("OnContested", ent, false)
-						end
-						self.captureState[groupId] = nil
-					end
-				else
-					local players = System.GetEntitiesInSphereByClass(pos, radius, "Player")
-					if players then
-						for _, p in ipairs(players) do
-							if p and p.actor and not p:IsDead() and p.actor:GetSpectatorMode() == 0
-								and math.abs(p:GetWorldPos().z - pos.z) <= 10.0 then
-								local t = g_gameRules.game:GetTeam(p.id) or 0
-								if t == 1 or t == 2 then
-									totalCount[t] = totalCount[t] + 1
-								end
-							end
-						end
-					end
-
-					local ownerTeam = g_gameRules.game:GetTeam(groupId) or 0
-
-					if totalCount[1] > 0 and totalCount[2] > 0 then
-						if st and st.active and not st.contested then
-							st.contested = true
-							callRuleCallback("OnContested", ent, true)
-						end
-					else
-						local capTeam = (totalCount[1] > 0) and 1 or 2
-						if ownerTeam == capTeam then
-							if st and st.active then
-								if st.mode == "uncapture" then
-									callClientRpc(ent, "ClCancelUncapture")
-									callRuleCallback("OnCancelUncapture", ent)
-								elseif st.mode == "capture" then
-									callClientRpc(ent, "ClCancelCapture")
-									callRuleCallback("OnCancelCapture", ent)
-								end
-								if st.contested then
-									callRuleCallback("OnContested", ent, false)
-								end
-								self.captureState[groupId] = nil
-							end
+				-- Remove any Grunt we previously registered that left, died, changed team, or vanished
+				for gid in pairs(tracked) do
+					if not present[gid] then
+						tracked[gid] = nil
+						local gEnt = System.GetEntity(gid)
+						if gEnt then
+							ent.Server.OnLeaveArea(ent, gEnt, areaId)
 						else
-							local speed = 1.0 + 0.35 * math.min(totalCount[capTeam] - 1, 2)
-							if not st or st.team ~= capTeam then
-								st = {
-									active    = true,
-									team      = capTeam,
-									contested = false,
-									mode      = (ownerTeam == 0) and "capture" or "uncapture",
-									progress  = (ownerTeam == 0) and 0.0 or captureTime,
-									lastStep  = 0.0,
-								}
-								self.captureState[groupId] = st
-								if st.mode == "capture" then
-									callClientRpc(ent, "ClStartCapture", capTeam)
-									callRuleCallback("OnStartCapture", ent, capTeam)
-								else
-									callClientRpc(ent, "ClStartUncapture", capTeam)
-									callRuleCallback("OnStartUncapture", ent, capTeam)
-								end
-							elseif st.contested then
-								st.contested = false
-								callRuleCallback("OnContested", ent, false)
-							end
-
-							if st.mode == "uncapture" then
-								st.progress = st.progress - dt * speed
-								if st.progress <= 0 then
-									local oldTeam = ownerTeam
-									g_gameRules.game:SetTeam(0, groupId)
-									callClientRpc(ent, "ClUncapture", capTeam, oldTeam)
-									callRuleCallback("OnUncapture", ent, capTeam, oldTeam)
-									st.mode = "capture"
-									st.progress = 0.0
-									st.lastStep = now
-									callClientRpc(ent, "ClStartCapture", capTeam)
-									callRuleCallback("OnStartCapture", ent, capTeam)
-								elseif (now - st.lastStep) >= self.config.captureStepRpcInterval then
-									st.lastStep = now
-									callClientRpc(ent, "ClStepUncapture", capTeam, st.progress)
-									callRuleCallback("OnStepUncapture", ent, capTeam, st.progress)
-								end
-							else
-								st.progress = st.progress + dt * speed
-								if st.progress >= captureTime then
-									g_gameRules.game:SetTeam(capTeam, groupId)
-									callClientRpc(ent, "ClCapture", capTeam)
-									callRuleCallback("OnCapture", ent, capTeam)
-									self.captureState[groupId] = nil
-								elseif (now - st.lastStep) >= self.config.captureStepRpcInterval then
-									st.lastStep = now
-									local rem = captureTime - st.progress
-									callClientRpc(ent, "ClStepCapture", capTeam, rem)
-									callRuleCallback("OnStepCapture", ent, capTeam, rem)
+							for i = #ent.inside, 1, -1 do
+								if ent.inside[i] == gid then
+									table.remove(ent.inside, i)
 								end
 							end
 						end
+					end
+				end
+
+				-- Also prune any dead/deleted Grunt IDs that may have entered via engine area triggers
+				for i = #ent.inside, 1, -1 do
+					local eid = ent.inside[i]
+					local e = System.GetEntity(eid)
+					if not e then
+						table.remove(ent.inside, i)
+					elseif e.class == "Grunt" and (not e.actor or e:IsDead()) then
+						table.remove(ent.inside, i)
+						tracked[eid] = nil
 					end
 				end
 			end

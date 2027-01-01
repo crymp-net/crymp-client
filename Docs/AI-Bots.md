@@ -194,7 +194,7 @@ Handled by `BAI:UpdateFillWithAI()` (every `1.0s`):
 - **Cloak invisibility:** Players in `NANOMODE_CLOAK` are filtered out in `BAI:IsHostileActor`.
 - **Same-team turrets:** `CGunTurret::IsTargetHostile` ignores same-team Grunts in multiplayer regardless of `species`.
 - **Zero friendly fire & `OnAIKill`:** `SafeWritingGameRules.lua` sets `hit.damage = 0` between same-team Grunts and fires `MakePluginEvent("OnAIKill", hit)` whenever a `Grunt` is killed (including AI-vs-AI kills).
-- **Objective capturing:** `BAI:UpdateObjectiveCapture()` drives capture/uncapture/contested state on stock `Factory` and `SpawnGroup` entities when Grunts enter (leaving player-only captures untouched). `LevelDesigner.lua` also counts alive `Grunt` entities in LD bunker capture zones.
+- **Objective capturing:** `BAI:UpdateObjectiveCapture()` integrates directly with Crysis's native `MakeCapturable` system (`Internals/GameRules/PowerStruggleUtils.lua`): it syncs living team Grunts into each objective's `entity.inside` via `OnEnterArea`/`OnLeaveArea` (and sets `ENTITY_FLAG_TRIGGER_AREAS` on spawn), letting native `entity:UpdateCapture` handle `captureTime`, `captureRequirement`, `SetContested`, links, flags, Flash status boards, and alerts symmetrically for any mix of Players and Grunts. `BAI:EnsureGameRulesGuards()` wraps `AwardPPCount`/`AwardCPCount` to skip `channelId <= 0` so Grunts inside `entity.inside` never trigger `ClPP`/`ClRank` channel-0 RMIs. `LevelDesigner.lua` also counts alive `Grunt` entities in LD bunker capture zones.
 
 ---
 
