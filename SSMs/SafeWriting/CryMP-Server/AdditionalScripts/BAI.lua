@@ -122,7 +122,8 @@ BAI.config = {
 	strafeFlipTime            = 2.5,
 
 	-- Pathfinding, steering & stuck recovery
-	roadSpeed                 = 3,     -- Pathfinding speed weight for road network (normal paths = 1)
+	roadSpeed                 = 3,     -- Pathfinding speed weight for road network on foot (normal paths = 1)
+	roadSpeedVehicles         = 10,    -- Pathfinding speed weight for road network when driving vehicles
 	objectiveStopDist         = 6.0,
 	sprintMinDist             = 30.0,
 	pathReplanInterval        = 1.6,
@@ -1283,7 +1284,7 @@ function BAI:UpdateBotInVehicle(bot, actor, st, sq, isLeader, myTeam, vehId, fra
 		if st.vehPathTimer <= 0.0 or #st.vehPath == 0 or st.vehPathIdx > #st.vehPath or goalMoved then
 			st.vehPathTimer = 1.5 + ((st.seed % 7) * 0.1)
 			st.vehPathGoal = { x = goalPos.x, y = goalPos.y, z = goalPos.z }
-			st.vehPath = actor:FindAIPath(goalPos, myTeam, self.config.roadSpeed, true) or {}
+			st.vehPath = actor:FindAIPath(goalPos, myTeam, self.config.roadSpeedVehicles, true) or {}
 			st.vehPathIdx = 1
 		end
 

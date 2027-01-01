@@ -5268,6 +5268,7 @@ namespace
 
 	std::vector<SRoadBox> g_roadBoxes;
 	std::vector<STunnelBrush> g_tunnelBrushes;
+	std::vector<STunnelBrush> g_bridgeBrushes;
 	std::string g_roadCacheLevel;
 
 	bool ContainsCaseInsensitive(const char* haystack, const char* needle)
@@ -5356,7 +5357,7 @@ namespace
 		return min(e1, min(e2, e3));
 	}
 
-	void ExtractTunnelBrushFloor(IRenderNode* pNode, STunnelBrush& outBrush)
+	void ExtractRoadBrushFloor(IRenderNode* pNode, STunnelBrush& outBrush, bool isBridge)
 	{
 		outBrush.floorTris.clear();
 		if (!pNode)
@@ -5371,9 +5372,11 @@ namespace
 		const AABB wsBB = pNode->GetBBox();
 		if (wsBB.IsReset())
 			return;
+		// Tunnels: keep lower 45% to exclude roof. Bridges: keep full vertical span (deck may sit at top/middle above trusses).
 		const float floorCutoffZ = wsBB.min.z + (wsBB.max.z - wsBB.min.z) * 0.45f;
+		const float minCrossLen = isBridge ? 0.5f : 0.2f; // area >= 0.25 m^2 for bridges (filters thin trusses), 0.1 m^2 for tunnels
 
-		// Primary: extract exact drivable floor triangles from physics mesh (works for straight, curved & sloped tunnels)
+		// Primary: extract exact drivable floor/deck triangles from physics mesh (works for straight, curved & sloped geometry)
 		phys_geometry* pPhysGeom = pStatObj->GetPhysGeom(0);
 		if (pPhysGeom && pPhysGeom->pGeom && pPhysGeom->pGeom->GetType() == GEOM_TRIMESH)
 		{
@@ -5395,13 +5398,16 @@ namespace
 						const Vec3 w1 = mat.TransformPoint(pMesh->pVertices[i1]);
 						const Vec3 w2 = mat.TransformPoint(pMesh->pVertices[i2]);
 
-						const float triCenterZ = (w0.z + w1.z + w2.z) * (1.0f / 3.0f);
-						if (triCenterZ > floorCutoffZ)
-							continue;
+						if (!isBridge)
+						{
+							const float triCenterZ = (w0.z + w1.z + w2.z) * (1.0f / 3.0f);
+							if (triCenterZ > floorCutoffZ)
+								continue;
+						}
 
 						const Vec3 cross = (w1 - w0).Cross(w2 - w0);
 						const float len = cross.GetLength();
-						if (len < 0.2f) // area < 0.1 m^2
+						if (len < minCrossLen)
 							continue;
 
 						const float nz = cross.z / len;
@@ -5414,16 +5420,16 @@ namespace
 			}
 		}
 
-		// Fallback: reconstruct oriented floor quad from local AABB + world matrix (pos, rotation, scale)
+		// Fallback: reconstruct oriented floor/deck quad from local AABB + world matrix (pos, rotation, scale)
 		if (outBrush.floorTris.empty())
 		{
 			const Vec3 bMin = pStatObj->GetBoxMin();
 			const Vec3 bMax = pStatObj->GetBoxMax();
 			const float extX = fabsf(bMax.x - bMin.x);
 			const float extY = fabsf(bMax.y - bMin.y);
-			const float floorZ = bMin.z + (bMax.z - bMin.z) * 0.15f;
+			const float floorZ = bMin.z + (bMax.z - bMin.z) * (isBridge ? 0.85f : 0.15f);
 
-			// Trim the narrow width axis slightly so bots stay centered between the tunnel walls
+			// Trim the narrow width axis slightly so bots stay centered between walls/railings
 			const float cx = (bMin.x + bMax.x) * 0.5f;
 			const float cy = (bMin.y + bMax.y) * 0.5f;
 			const float hx = (extX >= extY) ? (extX * 0.5f) : (extX * 0.35f);
@@ -5440,7 +5446,7 @@ namespace
 
 	bool HasRoadNetwork()
 	{
-		return !g_roadBoxes.empty() || !g_tunnelBrushes.empty();
+		return !g_roadBoxes.empty() || !g_tunnelBrushes.empty() || !g_bridgeBrushes.empty();
 	}
 
 	void RefreshRoadCache()
@@ -5456,6 +5462,7 @@ namespace
 		g_roadCacheLevel = curLevel;
 		g_roadBoxes.clear();
 		g_tunnelBrushes.clear();
+		g_bridgeBrushes.clear();
 
 		// 1. Standard terrain-projected road sectors
 		const uint32 roadCount = gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nullptr);
@@ -5476,8 +5483,9 @@ namespace
 			}
 		}
 
-		// 2. Reconstruct tunnel road floors from `roundtunnel` brushes
+		// 2. Reconstruct tunnel floors (`roundtunnel` below terrain) and bridge decks (`bridge` >= 1.5m above terrain)
 		size_t totalTunnelTris = 0;
+		size_t totalBridgeTris = 0;
 		const uint32 brushCount = gEnv->p3DEngine->GetObjectsByType(eERType_Brush, nullptr);
 		if (brushCount > 0)
 		{
@@ -5490,40 +5498,62 @@ namespace
 					continue;
 				Matrix34 mat;
 				IStatObj* pStatObj = pNode->GetEntityStatObj(0, 0, &mat);
-				const bool isTunnel = ContainsCaseInsensitive(pNode->GetName(), "roundtunnel") ||
-					(pStatObj && (ContainsCaseInsensitive(pStatObj->GetFilePath(), "roundtunnel") ||
-						ContainsCaseInsensitive(pStatObj->GetGeoName(), "roundtunnel")));
-				if (!isTunnel)
+				const char* pName = pNode->GetName();
+				const char* pPath = pStatObj ? pStatObj->GetFilePath() : nullptr;
+				const char* pGeo = pStatObj ? pStatObj->GetGeoName() : nullptr;
+
+				const bool matchTunnel = ContainsCaseInsensitive(pName, "roundtunnel") ||
+					ContainsCaseInsensitive(pPath, "roundtunnel") ||
+					ContainsCaseInsensitive(pGeo, "roundtunnel");
+				const bool matchBridge = !matchTunnel && (
+					ContainsCaseInsensitive(pName, "bridge") ||
+					ContainsCaseInsensitive(pPath, "bridge") ||
+					ContainsCaseInsensitive(pGeo, "bridge"));
+				if (!matchTunnel && !matchBridge)
 					continue;
 
 				const AABB wsBB = pNode->GetBBox();
 				if (wsBB.IsReset())
 					continue;
 				const Vec3 bbCenter = wsBB.GetCenter();
-				if (bbCenter.z >= gEnv->p3DEngine->GetTerrainElevation(bbCenter.x, bbCenter.y))
-					continue;
+				const float terrainZ = gEnv->p3DEngine->GetTerrainElevation(bbCenter.x, bbCenter.y);
 
-				STunnelBrush tb;
-				ExtractTunnelBrushFloor(pNode, tb);
-				if (!tb.floorTris.empty())
+				if (matchTunnel && bbCenter.z < terrainZ)
 				{
-					totalTunnelTris += tb.floorTris.size();
-					g_tunnelBrushes.push_back(std::move(tb));
+					STunnelBrush tb;
+					ExtractRoadBrushFloor(pNode, tb, false);
+					if (!tb.floorTris.empty())
+					{
+						totalTunnelTris += tb.floorTris.size();
+						g_tunnelBrushes.push_back(std::move(tb));
+					}
+				}
+				else if (matchBridge && bbCenter.z >= terrainZ + 1.5f)
+				{
+					STunnelBrush bb;
+					ExtractRoadBrushFloor(pNode, bb, true);
+					if (!bb.floorTris.empty())
+					{
+						totalBridgeTris += bb.floorTris.size();
+						g_bridgeBrushes.push_back(std::move(bb));
+					}
 				}
 			}
 		}
 
-		CryLogAlways("$3[CryMP] AI road cache (%s): %u road sectors, %u roundtunnel brushes (%u floor tris).",
+		CryLogAlways("$3[CryMP] AI road cache (%s): %u road sectors, %u roundtunnel brushes (%u tris), %u bridge brushes (%u tris).",
 			curLevel.c_str(),
 			static_cast<unsigned int>(g_roadBoxes.size()),
 			static_cast<unsigned int>(g_tunnelBrushes.size()),
-			static_cast<unsigned int>(totalTunnelTris));
+			static_cast<unsigned int>(totalTunnelTris),
+			static_cast<unsigned int>(g_bridgeBrushes.size()),
+			static_cast<unsigned int>(totalBridgeTris));
 	}
 
-	bool IsPointOnTunnelFloor(float x, float y, float z, bool checkZ, float margin)
+	bool IsPointOnBrushList(const std::vector<STunnelBrush>& list, float x, float y, float z, bool checkZ, float margin)
 	{
 		const float marginSq = margin * margin;
-		for (const STunnelBrush& tb : g_tunnelBrushes)
+		for (const STunnelBrush& tb : list)
 		{
 			if (x < tb.minX - margin || x > tb.maxX + margin ||
 				y < tb.minY - margin || y > tb.maxY + margin)
@@ -5545,7 +5575,7 @@ namespace
 		return false;
 	}
 
-	bool IsPointOnRoadAt(float x, float y, float z, float roadMargin, float tunnelMargin)
+	bool IsPointOnRoadAt(float x, float y, float z, float roadMargin, float brushMargin)
 	{
 		for (const SRoadBox& rb : g_roadBoxes)
 		{
@@ -5553,7 +5583,9 @@ namespace
 				y >= rb.minY - roadMargin && y <= rb.maxY + roadMargin)
 				return true;
 		}
-		if (!g_tunnelBrushes.empty() && IsPointOnTunnelFloor(x, y, z, true, tunnelMargin))
+		if (!g_tunnelBrushes.empty() && IsPointOnBrushList(g_tunnelBrushes, x, y, z, true, brushMargin))
+			return true;
+		if (!g_bridgeBrushes.empty() && IsPointOnBrushList(g_bridgeBrushes, x, y, z, true, brushMargin))
 			return true;
 		return false;
 	}
@@ -5566,7 +5598,10 @@ namespace
 				y >= rb.minY - margin && y <= rb.maxY + margin)
 				return true;
 		}
-		if (!g_tunnelBrushes.empty() && IsPointOnTunnelFloor(x, y, 0.0f, false, min(margin, 2.0f)))
+		const float bm = min(margin, 2.0f);
+		if (!g_tunnelBrushes.empty() && IsPointOnBrushList(g_tunnelBrushes, x, y, 0.0f, false, bm))
+			return true;
+		if (!g_bridgeBrushes.empty() && IsPointOnBrushList(g_bridgeBrushes, x, y, 0.0f, false, bm))
 			return true;
 		return false;
 	}
