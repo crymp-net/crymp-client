@@ -5244,15 +5244,204 @@ namespace
 	}
 
 	// =========================================================================
-	// Cached road sector AABBs extracted from I3DEngine (eERType_RoadObject_NEW)
+	// Cached road sector AABBs (eERType_RoadObject_NEW) and reconstructed
+	// tunnel road floor triangles from `roundtunnel` brushes (eERType_Brush)
 	// =========================================================================
 	struct SRoadBox
 	{
 		float minX, minY, maxX, maxY;
 	};
 
+	struct STunnelTri
+	{
+		float ax, ay, bx, by, cx, cy;
+		float minX, minY, maxX, maxY;
+		float minZ, maxZ;
+	};
+
+	struct STunnelBrush
+	{
+		float minX, minY, maxX, maxY;
+		float minZ, maxZ;
+		std::vector<STunnelTri> floorTris;
+	};
+
 	std::vector<SRoadBox> g_roadBoxes;
+	std::vector<STunnelBrush> g_tunnelBrushes;
 	std::string g_roadCacheLevel;
+
+	bool ContainsCaseInsensitive(const char* haystack, const char* needle)
+	{
+		if (!haystack || !needle || !needle[0])
+			return false;
+		for (const char* h = haystack; *h; ++h)
+		{
+			const char* hp = h;
+			const char* np = needle;
+			while (*hp && *np)
+			{
+				char hc = (*hp >= 'A' && *hp <= 'Z') ? static_cast<char>(*hp + 32) : *hp;
+				char nc = (*np >= 'A' && *np <= 'Z') ? static_cast<char>(*np + 32) : *np;
+				if (hc != nc)
+					break;
+				++hp;
+				++np;
+			}
+			if (!*np)
+				return true;
+		}
+		return false;
+	}
+
+	void AddTunnelTri(STunnelBrush& tb, const Vec3& w0, const Vec3& w1, const Vec3& w2)
+	{
+		STunnelTri tri;
+		tri.ax = w0.x; tri.ay = w0.y;
+		tri.bx = w1.x; tri.by = w1.y;
+		tri.cx = w2.x; tri.cy = w2.y;
+		tri.minX = min(w0.x, min(w1.x, w2.x));
+		tri.minY = min(w0.y, min(w1.y, w2.y));
+		tri.maxX = max(w0.x, max(w1.x, w2.x));
+		tri.maxY = max(w0.y, max(w1.y, w2.y));
+		tri.minZ = min(w0.z, min(w1.z, w2.z));
+		tri.maxZ = max(w0.z, max(w1.z, w2.z));
+
+		if (tb.floorTris.empty())
+		{
+			tb.minX = tri.minX; tb.minY = tri.minY;
+			tb.maxX = tri.maxX; tb.maxY = tri.maxY;
+			tb.minZ = tri.minZ; tb.maxZ = tri.maxZ;
+		}
+		else
+		{
+			tb.minX = min(tb.minX, tri.minX); tb.minY = min(tb.minY, tri.minY);
+			tb.maxX = max(tb.maxX, tri.maxX); tb.maxY = max(tb.maxY, tri.maxY);
+			tb.minZ = min(tb.minZ, tri.minZ); tb.maxZ = max(tb.maxZ, tri.maxZ);
+		}
+		tb.floorTris.push_back(tri);
+	}
+
+	float PointToSegDistSq2D(float px, float py, float ax, float ay, float bx, float by)
+	{
+		const float abx = bx - ax;
+		const float aby = by - ay;
+		const float lenSq = abx * abx + aby * aby;
+		if (lenSq < 1e-6f)
+		{
+			const float dx = px - ax;
+			const float dy = py - ay;
+			return dx * dx + dy * dy;
+		}
+		const float t = clamp_tpl(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0f, 1.0f);
+		const float cx = ax + abx * t;
+		const float cy = ay + aby * t;
+		const float dx = px - cx;
+		const float dy = py - cy;
+		return dx * dx + dy * dy;
+	}
+
+	float PointToTriDistSq2D(float px, float py, const STunnelTri& tri)
+	{
+		const float d1 = (px - tri.bx) * (tri.ay - tri.by) - (tri.ax - tri.bx) * (py - tri.by);
+		const float d2 = (px - tri.cx) * (tri.by - tri.cy) - (tri.bx - tri.cx) * (py - tri.cy);
+		const float d3 = (px - tri.ax) * (tri.cy - tri.ay) - (tri.cx - tri.ax) * (py - tri.ay);
+		const bool hasNeg = (d1 < 0.0f) || (d2 < 0.0f) || (d3 < 0.0f);
+		const bool hasPos = (d1 > 0.0f) || (d2 > 0.0f) || (d3 > 0.0f);
+		if (!(hasNeg && hasPos))
+			return 0.0f;
+
+		const float e1 = PointToSegDistSq2D(px, py, tri.ax, tri.ay, tri.bx, tri.by);
+		const float e2 = PointToSegDistSq2D(px, py, tri.bx, tri.by, tri.cx, tri.cy);
+		const float e3 = PointToSegDistSq2D(px, py, tri.cx, tri.cy, tri.ax, tri.ay);
+		return min(e1, min(e2, e3));
+	}
+
+	void ExtractTunnelBrushFloor(IRenderNode* pNode, STunnelBrush& outBrush)
+	{
+		outBrush.floorTris.clear();
+		if (!pNode)
+			return;
+
+		Matrix34 mat;
+		mat.SetIdentity();
+		IStatObj* pStatObj = pNode->GetEntityStatObj(0, 0, &mat);
+		if (!pStatObj)
+			return;
+
+		const AABB wsBB = pNode->GetBBox();
+		if (wsBB.IsReset())
+			return;
+		const float floorCutoffZ = wsBB.min.z + (wsBB.max.z - wsBB.min.z) * 0.45f;
+
+		// Primary: extract exact drivable floor triangles from physics mesh (works for straight, curved & sloped tunnels)
+		phys_geometry* pPhysGeom = pStatObj->GetPhysGeom(0);
+		if (pPhysGeom && pPhysGeom->pGeom && pPhysGeom->pGeom->GetType() == GEOM_TRIMESH)
+		{
+			const mesh_data* pMesh = static_cast<const mesh_data*>(pPhysGeom->pGeom->GetData());
+			if (pMesh && pMesh->pVertices && pMesh->pIndices && pMesh->nTris > 0)
+			{
+				for (int pass = 0; pass < 2 && outBrush.floorTris.empty(); ++pass)
+				{
+					const bool allowFlipped = (pass == 1);
+					for (int t = 0; t < pMesh->nTris; ++t)
+					{
+						const int i0 = pMesh->pIndices[t * 3 + 0];
+						const int i1 = pMesh->pIndices[t * 3 + 1];
+						const int i2 = pMesh->pIndices[t * 3 + 2];
+						if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pMesh->nVertices || i1 >= pMesh->nVertices || i2 >= pMesh->nVertices)
+							continue;
+
+						const Vec3 w0 = mat.TransformPoint(pMesh->pVertices[i0]);
+						const Vec3 w1 = mat.TransformPoint(pMesh->pVertices[i1]);
+						const Vec3 w2 = mat.TransformPoint(pMesh->pVertices[i2]);
+
+						const float triCenterZ = (w0.z + w1.z + w2.z) * (1.0f / 3.0f);
+						if (triCenterZ > floorCutoffZ)
+							continue;
+
+						const Vec3 cross = (w1 - w0).Cross(w2 - w0);
+						const float len = cross.GetLength();
+						if (len < 0.2f) // area < 0.1 m^2
+							continue;
+
+						const float nz = cross.z / len;
+						if (allowFlipped ? (fabsf(nz) > 0.65f) : (nz > 0.65f))
+						{
+							AddTunnelTri(outBrush, w0, w1, w2);
+						}
+					}
+				}
+			}
+		}
+
+		// Fallback: reconstruct oriented floor quad from local AABB + world matrix (pos, rotation, scale)
+		if (outBrush.floorTris.empty())
+		{
+			const Vec3 bMin = pStatObj->GetBoxMin();
+			const Vec3 bMax = pStatObj->GetBoxMax();
+			const float extX = fabsf(bMax.x - bMin.x);
+			const float extY = fabsf(bMax.y - bMin.y);
+			const float floorZ = bMin.z + (bMax.z - bMin.z) * 0.15f;
+
+			// Trim the narrow width axis slightly so bots stay centered between the tunnel walls
+			const float cx = (bMin.x + bMax.x) * 0.5f;
+			const float cy = (bMin.y + bMax.y) * 0.5f;
+			const float hx = (extX >= extY) ? (extX * 0.5f) : (extX * 0.35f);
+			const float hy = (extY > extX) ? (extY * 0.5f) : (extY * 0.35f);
+
+			const Vec3 c0 = mat.TransformPoint(Vec3(cx - hx, cy - hy, floorZ));
+			const Vec3 c1 = mat.TransformPoint(Vec3(cx + hx, cy - hy, floorZ));
+			const Vec3 c2 = mat.TransformPoint(Vec3(cx + hx, cy + hy, floorZ));
+			const Vec3 c3 = mat.TransformPoint(Vec3(cx - hx, cy + hy, floorZ));
+			AddTunnelTri(outBrush, c0, c1, c2);
+			AddTunnelTri(outBrush, c0, c2, c3);
+		}
+	}
+
+	bool HasRoadNetwork()
+	{
+		return !g_roadBoxes.empty() || !g_tunnelBrushes.empty();
+	}
 
 	void RefreshRoadCache()
 	{
@@ -5266,24 +5455,107 @@ namespace
 
 		g_roadCacheLevel = curLevel;
 		g_roadBoxes.clear();
+		g_tunnelBrushes.clear();
 
-		const uint32 count = gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nullptr);
-		if (count == 0)
-			return;
-
-		std::vector<IRenderNode*> nodes(count, nullptr);
-		gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nodes.data());
-
-		g_roadBoxes.reserve(count);
-		for (IRenderNode* pNode : nodes)
+		// 1. Standard terrain-projected road sectors
+		const uint32 roadCount = gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nullptr);
+		if (roadCount > 0)
 		{
-			if (!pNode)
-				continue;
-			const AABB bb = pNode->GetBBox();
-			if (bb.IsReset())
-				continue;
-			g_roadBoxes.push_back({ bb.min.x, bb.min.y, bb.max.x, bb.max.y });
+			std::vector<IRenderNode*> nodes(roadCount, nullptr);
+			gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nodes.data());
+
+			g_roadBoxes.reserve(roadCount);
+			for (IRenderNode* pNode : nodes)
+			{
+				if (!pNode)
+					continue;
+				const AABB bb = pNode->GetBBox();
+				if (bb.IsReset())
+					continue;
+				g_roadBoxes.push_back({ bb.min.x, bb.min.y, bb.max.x, bb.max.y });
+			}
 		}
+
+		// 2. Reconstruct tunnel road floors from `roundtunnel` brushes
+		size_t totalTunnelTris = 0;
+		const uint32 brushCount = gEnv->p3DEngine->GetObjectsByType(eERType_Brush, nullptr);
+		if (brushCount > 0)
+		{
+			std::vector<IRenderNode*> brushes(brushCount, nullptr);
+			gEnv->p3DEngine->GetObjectsByType(eERType_Brush, brushes.data());
+
+			for (IRenderNode* pNode : brushes)
+			{
+				if (!pNode)
+					continue;
+				Matrix34 mat;
+				IStatObj* pStatObj = pNode->GetEntityStatObj(0, 0, &mat);
+				const bool isTunnel = ContainsCaseInsensitive(pNode->GetName(), "roundtunnel") ||
+					(pStatObj && (ContainsCaseInsensitive(pStatObj->GetFilePath(), "roundtunnel") ||
+						ContainsCaseInsensitive(pStatObj->GetGeoName(), "roundtunnel")));
+				if (!isTunnel)
+					continue;
+
+				const AABB wsBB = pNode->GetBBox();
+				if (wsBB.IsReset())
+					continue;
+				const Vec3 bbCenter = wsBB.GetCenter();
+				if (bbCenter.z >= gEnv->p3DEngine->GetTerrainElevation(bbCenter.x, bbCenter.y))
+					continue;
+
+				STunnelBrush tb;
+				ExtractTunnelBrushFloor(pNode, tb);
+				if (!tb.floorTris.empty())
+				{
+					totalTunnelTris += tb.floorTris.size();
+					g_tunnelBrushes.push_back(std::move(tb));
+				}
+			}
+		}
+
+		CryLogAlways("$3[CryMP] AI road cache (%s): %u road sectors, %u roundtunnel brushes (%u floor tris).",
+			curLevel.c_str(),
+			static_cast<unsigned int>(g_roadBoxes.size()),
+			static_cast<unsigned int>(g_tunnelBrushes.size()),
+			static_cast<unsigned int>(totalTunnelTris));
+	}
+
+	bool IsPointOnTunnelFloor(float x, float y, float z, bool checkZ, float margin)
+	{
+		const float marginSq = margin * margin;
+		for (const STunnelBrush& tb : g_tunnelBrushes)
+		{
+			if (x < tb.minX - margin || x > tb.maxX + margin ||
+				y < tb.minY - margin || y > tb.maxY + margin)
+				continue;
+			if (checkZ && (z < tb.minZ - 2.5f || z > tb.maxZ + 4.0f))
+				continue;
+
+			for (const STunnelTri& tri : tb.floorTris)
+			{
+				if (x < tri.minX - margin || x > tri.maxX + margin ||
+					y < tri.minY - margin || y > tri.maxY + margin)
+					continue;
+				if (checkZ && (z < tri.minZ - 2.5f || z > tri.maxZ + 4.0f))
+					continue;
+				if (PointToTriDistSq2D(x, y, tri) <= marginSq)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	bool IsPointOnRoadAt(float x, float y, float z, float roadMargin, float tunnelMargin)
+	{
+		for (const SRoadBox& rb : g_roadBoxes)
+		{
+			if (x >= rb.minX - roadMargin && x <= rb.maxX + roadMargin &&
+				y >= rb.minY - roadMargin && y <= rb.maxY + roadMargin)
+				return true;
+		}
+		if (!g_tunnelBrushes.empty() && IsPointOnTunnelFloor(x, y, z, true, tunnelMargin))
+			return true;
+		return false;
 	}
 
 	bool IsPointOnRoad(float x, float y, float margin)
@@ -5294,6 +5566,8 @@ namespace
 				y >= rb.minY - margin && y <= rb.maxY + margin)
 				return true;
 		}
+		if (!g_tunnelBrushes.empty() && IsPointOnTunnelFloor(x, y, 0.0f, false, min(margin, 2.0f)))
+			return true;
 		return false;
 	}
 
@@ -5468,8 +5742,9 @@ namespace
 			bestDir.Set(1.0f, 0.0f, 0.0f);
 		float bestScore = -1e30f;
 
-		const bool inTunnel = IsPosInTunnel(fromPos) && !g_roadBoxes.empty();
+		const bool inTunnel = IsPosInTunnel(fromPos) && HasRoadNetwork();
 		const float tunnelRoadMargin = 4.5f;
+		const float tunnelBrushMargin = 1.5f;
 
 		const int kDirs = 12;
 		const float kStep = 6.2831853f / static_cast<float>(kDirs);
@@ -5487,9 +5762,10 @@ namespace
 			if (inTunnel)
 			{
 				const Vec3 midPt = fromPos + d * 4.0f;
-				if (IsPointOnRoad(endPt.x, endPt.y, tunnelRoadMargin) && IsPointOnRoad(midPt.x, midPt.y, tunnelRoadMargin))
+				if (IsPointOnRoadAt(endPt.x, endPt.y, fromPos.z, tunnelRoadMargin, tunnelBrushMargin) &&
+					IsPointOnRoadAt(midPt.x, midPt.y, fromPos.z, tunnelRoadMargin, tunnelBrushMargin))
 					score += 12.0f;
-				else if (IsPointOnRoad(midPt.x, midPt.y, tunnelRoadMargin))
+				else if (IsPointOnRoadAt(midPt.x, midPt.y, fromPos.z, tunnelRoadMargin, tunnelBrushMargin))
 					score += 6.0f;
 			}
 			if (score > bestScore)
@@ -5512,14 +5788,15 @@ namespace
 		if (desiredDir.len2() < 0.01f)
 			return desiredDir;
 
-		const bool inTunnel = IsPosInTunnel(fromPos) && !g_roadBoxes.empty();
+		const bool inTunnel = IsPosInTunnel(fromPos) && HasRoadNetwork();
 		const float roadMargin = 4.5f;
+		const float tunnelMargin = 1.5f;
 		auto onRoadIfTunnel = [&](const Vec3& dir, float dist) -> bool
 		{
 			if (!inTunnel)
 				return true;
 			const Vec3 pt = fromPos + dir * dist;
-			return IsPointOnRoad(pt.x, pt.y, roadMargin);
+			return IsPointOnRoadAt(pt.x, pt.y, fromPos.z, roadMargin, tunnelMargin);
 		};
 
 		Vec3 hitNormal(0.0f, 0.0f, 0.0f);
@@ -5606,10 +5883,11 @@ namespace
 		const float effectiveRoadSpeed = max(roadSpeed, 0.1f);
 		const float maxPathSpeed = max(1.0f, effectiveRoadSpeed);
 		const bool inTunnel = IsPosInTunnel(startPos);
-		const bool restrictToRoads = inTunnel && !g_roadBoxes.empty();
+		const bool restrictToRoads = inTunnel && HasRoadNetwork();
 		const float roadMargin = isVehicle ? (inTunnel ? 5.5f : 4.0f) : (inTunnel ? 4.5f : 3.0f);
-		const bool useRoads = !g_roadBoxes.empty() && (restrictToRoads || fabsf(effectiveRoadSpeed - 1.0f) > 0.01f);
-		const bool startOnRoad = restrictToRoads && IsPointOnRoad(startPos.x, startPos.y, roadMargin);
+		const float tunnelMargin = isVehicle ? 1.0f : 1.5f;
+		const bool useRoads = HasRoadNetwork() && (restrictToRoads || fabsf(effectiveRoadSpeed - 1.0f) > 0.01f);
+		const bool startOnRoad = restrictToRoads && IsPointOnRoadAt(startPos.x, startPos.y, startPos.z, roadMargin, tunnelMargin);
 		const float cellSize = isVehicle ? 6.0f : ((inTunnel || goalDist > 50.0f) ? 5.0f : 3.5f);
 		const float halfWidth = isVehicle ? 1.5f : 0.45f;
 		const float aiMaxUpSlope = GetAIMaxUpSlope();
@@ -5737,9 +6015,9 @@ namespace
 					continue;
 
 				const Vec3 nextPos = cellWorldPos(nx, ny, curPos.z);
-				const bool nextOnRoad = IsPointOnRoad(nextPos.x, nextPos.y, roadMargin);
+				const bool nextOnRoad = IsPointOnRoadAt(nextPos.x, nextPos.y, nextPos.z, roadMargin, tunnelMargin);
 
-				// Inside a tunnel, stick 100% to the road network
+				// Inside a tunnel, stick 100% to the road network (including reconstructed roundtunnel brush floors)
 				if (restrictToRoads && startOnRoad && !nextOnRoad)
 					continue;
 
@@ -5770,7 +6048,8 @@ namespace
 					const Vec3 adj1 = cellWorldPos(cx + dx8[k], cy, curPos.z);
 					const Vec3 adj2 = cellWorldPos(cx, cy + dy8[k], curPos.z);
 					if (restrictToRoads && startOnRoad &&
-						(!IsPointOnRoad(adj1.x, adj1.y, roadMargin) || !IsPointOnRoad(adj2.x, adj2.y, roadMargin)))
+						(!IsPointOnRoadAt(adj1.x, adj1.y, adj1.z, roadMargin, tunnelMargin) ||
+						 !IsPointOnRoadAt(adj2.x, adj2.y, adj2.z, roadMargin, tunnelMargin)))
 						continue;
 					if (!IsEdgeClear(curPos, adj1, edgeHalfW, maxUpSlope, maxDropSlope, pSkip) ||
 						!IsEdgeClear(curPos, adj2, edgeHalfW, maxUpSlope, maxDropSlope, pSkip))
