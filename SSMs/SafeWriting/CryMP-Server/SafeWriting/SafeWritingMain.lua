@@ -122,7 +122,7 @@ Script.LoadScript(SAFEWRITING_ROOTDIR:gsub("%\\", "/") .. "/SafeWritingUTF8.lua"
 Script.LoadScript(SAFEWRITING_ROOTDIR:gsub("%\\", "/") .. "/SafeWritingUpdater.lua", 1, 1)
 
 SafeWriting.FuncContainer = SafeWriting.FuncContainer or FunctionsContainer:Create()
-SafeWriting.FuncContainer:AddCategs({"OnTimerTick", "PrepareAll", "CheckPlayer", "OnKill", "ProcessBulletDamage",
+SafeWriting.FuncContainer:AddCategs({"OnTimerTick", "PrepareAll", "CheckPlayer", "OnKill", "OnAIKill", "ProcessBulletDamage",
 									 "OnClientConnect", "OnClientDisconnect", "OnChangeSpectatorMode", "OnPlayerRevive",
 									 "OnActorHit", "OnItemPickedUp", "OnItemDropped", "EquipPlayer", "CanEnterVehicle",
 									 "OnRename", "OnLeaveVehicleSeat", "UpdatePlayer", "OnEnterBuyZone",
@@ -2754,7 +2754,7 @@ function Console:SendToTarget(player, msg, ...)
 		end
 		msg = string.format(msg, unpack(p))
 	end
-	if ClearString then
+	if ClearString and SafeWriting.Settings.ClearStrings then
 		msg = ClearString(msg)
 	end
 	Out:Push(MESSAGE, {TextMessageConsole, msg, TextMessageToClient, player.id})
@@ -2768,7 +2768,7 @@ function Console:SendToAll(msg, ...)
 	if (...) then
 		msg = string.format(msg, ...)
 	end
-	if ClearString then
+	if ClearString and SafeWriting.Settings.ClearStrings then
 		msg = ClearString(msg)
 	end
 	Out:Push(MESSAGE, {TextMessageConsole, msg, TextMessageToAll})
@@ -2913,7 +2913,7 @@ function Msg:SendToTarget(player, msg, kind, ...)
 	if (...) then
 		msg = string.format(msg, ...)
 	end
-	if ClearString then
+	if ClearString and SafeWriting.Settings.ClearStrings then
 		msg = ClearString(msg)
 	end
 	Out:Push(MESSAGE, {kind, msg, TextMessageToClient, player.id})
@@ -2945,7 +2945,7 @@ function Msg:SendToAll(msg, kind, ...)
 	if (...) then
 		msg = string.format(msg, ...)
 	end
-	if ClearString then
+	if ClearString and SafeWriting.Settings.ClearStrings then
 		msg = ClearString(msg)
 	end
 	Out:Push(MESSAGE, {kind, msg, TextMessageToAll})

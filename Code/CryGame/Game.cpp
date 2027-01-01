@@ -31,6 +31,8 @@
 #include "CryCommon/CryAction/IActionMapManager.h"
 #include "CryCommon/CryAction/IViewSystem.h"
 #include "CryCommon/CryAction/ILevelSystem.h"
+#include "CryCommon/CryAISystem/IAISystem.h"
+#include "CryCommon/CrySystem/ICryPak.h"
 #include "CryCommon/CryAction/IItemSystem.h"
 #include "CryCommon/CryAction/IVehicleSystem.h"
 #include "CryCommon/CryMovie/IMovieSystem.h"
@@ -828,6 +830,69 @@ void CGame::CheckReloadLevel()
 	m_pFramework->PauseGame(false, true);
 
 	GetISystem()->SerializingFile(0);
+}
+
+void CGame::EnsureAINavigationMesh(ILevel* pLevel)
+{
+	if (!gEnv->bServer || !gEnv->bMultiplayer || !gEnv->pAISystem || !pLevel || !g_pGameCVars || g_pGameCVars->mp_ai < 1)
+		return;
+
+	if (ICVar* pSvAI = gEnv->pConsole->GetCVar("sv_AISystem"))
+	{
+		if (!pSvAI->GetIVal())
+			return;
+	}
+
+	ILevelInfo* pLevelInfo = pLevel->GetLevelInfo();
+	if (!pLevelInfo)
+		return;
+
+	const ILevelInfo::TGameTypeInfo* pGameType = pLevelInfo->GetDefaultGameType();
+	if (!pGameType || pGameType->name.empty())
+		return;
+
+	const char* szLevel = pLevelInfo->GetPath();
+	const char* szMission = pGameType->name.c_str();
+	if (!szLevel || !szLevel[0])
+		return;
+
+	char netFile[1024];
+	_snprintf_s(netFile, sizeof(netFile), _TRUNCATE, "%s/net%s.bai", szLevel, szMission);
+
+	const float maxSteepAngleDeg = clamp_tpl(g_pGameCVars->mp_aiMaxSteepAngle, 1.0f, 85.0f);
+	const float maxSteepSlopeUp = tanf(DEG2RAD(maxSteepAngleDeg));
+	const float maxSteepSlopeAcross = tanf(DEG2RAD(min(maxSteepAngleDeg + 5.0f, 85.0f)));
+
+	if (ICVar* pSteepUp = gEnv->pConsole->GetCVar("ai_SteepSlopeUpValue"))
+	{
+		pSteepUp->Set(maxSteepSlopeUp);
+	}
+	if (ICVar* pSteepAcross = gEnv->pConsole->GetCVar("ai_SteepSlopeAcrossValue"))
+	{
+		pSteepAcross->Set(maxSteepSlopeAcross);
+	}
+	if (ICVar* pRadiusForbidden = gEnv->pConsole->GetCVar("ai_RadiusForAutoForbidden"))
+	{
+		pRadiusForbidden->Set(0.8f);
+	}
+
+	if (!gEnv->pCryPak->IsFileExist(netFile))
+	{
+		CryLogAlways("$6[CryMP] AI navigation mesh missing (%s). Generating triangulation...", netFile);
+		gEnv->pAISystem->FlushSystemNavigation();
+		gEnv->pAISystem->GenerateTriangulation(szLevel, szMission);
+		gEnv->pAISystem->ReconnectAllWaypointNodes();
+
+		if (gEnv->pCryPak->IsFileExist(netFile))
+			CryLogAlways("$3[CryMP] AI navigation mesh generated successfully for %s (%s).", szLevel, szMission);
+		else
+			CryLogWarning("[CryMP] AI navigation mesh generation did not produce %s.", netFile);
+	}
+
+	if (ICVar* pUpdateAll = gEnv->pConsole->GetCVar("ai_UpdateAllAlways"))
+	{
+		pUpdateAll->Set(1);
+	}
 }
 
 void CGame::RegisterGameObjectEvents()

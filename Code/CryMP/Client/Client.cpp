@@ -589,6 +589,7 @@ void Client::OnLoadingStart(ILevelInfo *pLevel)
 void Client::OnLoadingComplete(ILevel *pLevel)
 {
 	m_pPendingPreloadLevel = nullptr;
+	CGame::EnsureAINavigationMesh(pLevel);
 	TeamSelectionPreview::Preload();
 }
 

@@ -441,6 +441,8 @@ struct SCVars
 
 	//CryMP
 	int			mp_crymp;
+	int			mp_ai;
+	float		mp_aiMaxSteepAngle;
 	float		mp_circleJump;
 	float		mp_wallJump;
 	int			mp_strafeJump;

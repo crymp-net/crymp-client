@@ -709,10 +709,12 @@ void CHUDTagNames::FillNameTag(
 	if(iActor != NULL && g_pGameCVars->mp_healthBars ) {
 		nameTag.healthBars = /*!friendly &&*/ NeedsHealthBar(pActor);
 		nameTag.vehicle = false;
-		nameTag.armor = pActor->GetArmor() / (float)pActor->GetMaxArmor();
+		const int maxArmor = pActor->GetMaxArmor();
+		nameTag.armor = maxArmor > 0 ? (pActor->GetArmor() / (float)maxArmor) : 0.0f;
 		if (nameTag.healthBars) {
+			const int maxHealth = pActor->GetMaxHealth();
 			int health = g_pGame->GetHealthManager()->GetHealth(pActor);
-			nameTag.health = health / (float)pActor->GetMaxHealth();
+			nameTag.health = maxHealth > 0 ? clamp_tpl(health / (float)maxHealth, 0.0f, 1.0f) : 1.0f;
 		} else {
 			nameTag.health = 1.0f;
 		}
@@ -743,6 +745,10 @@ bool CHUDTagNames::NeedsHealthBar(IActor* iActor) {
 
 	if (!g_pGame->GetHealthManager()->IsActive()) {
 		return false;
+	}
+
+	if (!pActor->IsPlayer() && g_pGameCVars->mp_ai >= 1) {
+		return pActor->GetHealth() > 0 && pActor->GetMaxHealth() > 0;
 	}
 
 	bool healthDamaged = g_pGame->GetHealthManager()->GetHealth(pActor) < pActor->GetMaxHealth();

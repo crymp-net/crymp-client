@@ -191,6 +191,25 @@ CPlayer::CPlayer()
 	m_netAimDirSmooth.Set(0, 1, 0);
 	m_tpLeanOffset = 0.0f;
 	m_tpProneOffset = 0.0f;
+	m_lastAIStance = STANCE_NULL;
+	m_lastAIActions = 0;
+	m_lastAIMove.zero();
+	m_lastAILook.Set(0, 1, 0);
+	m_aiMoveDir.zero();
+	m_aiLookPos.zero();
+	m_aiAimPos.zero();
+	m_aiFirePos.zero();
+	m_aiHasFireTarget = false;
+	m_aiWantFire = false;
+	m_aiWantSprint = false;
+	m_aiWantJump = false;
+	m_aiControlActive = false;
+	m_aiFiring = false;
+	m_aiAllowVehicles = false;
+	m_aiDriving = false;
+	m_aiDriveTarget.zero();
+	m_aiDriveSpeed = 0.0f;
+	m_aiDriveWantExit = false;
 }
 
 CPlayer::~CPlayer()
@@ -991,6 +1010,35 @@ void CPlayer::Update(SEntityUpdateContext& ctx, int updateSlot)
 		else if (IsDemoPlayback())
 		{
 			m_pPlayerInput = std::make_unique<CNetPlayerInput>(this);
+		}
+		else if (gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars->mp_ai >= 1)
+		{
+			if (!gEnv->bServer)
+			{
+				m_pPlayerInput = std::make_unique<CNetPlayerInput>(this);
+			}
+			else
+			{
+				UpdateServerAI(frameTime);
+
+				SSerializedPlayerInput aiInput;
+				BuildAISerializedInput(aiInput);
+				const uint8 aiActions =
+					(aiInput.sprint ? 1u : 0u) |
+					(aiInput.leanl ? 2u : 0u) |
+					(aiInput.leanr ? 4u : 0u);
+				if (aiInput.stance != m_lastAIStance ||
+					aiActions != m_lastAIActions ||
+					(aiInput.deltaMovement - m_lastAIMove).len2() > 0.0004f ||
+					aiInput.lookDirection.Dot(m_lastAILook) < 0.9998f)
+				{
+					m_lastAIStance = aiInput.stance;
+					m_lastAIActions = aiActions;
+					m_lastAIMove = aiInput.deltaMovement;
+					m_lastAILook = aiInput.lookDirection;
+					GetGameObject()->ChangedNetworkState(IPlayerInput::INPUT_ASPECT);
+				}
+			}
 		}
 
 		if (m_pPlayerInput)
@@ -2112,9 +2160,44 @@ void CPlayer::ResetOpacity()
 	}
 }
 
+namespace
+{
+	void ReleaseAIVehicleControl(IVehicle* pVehicle, EntityId actorId)
+	{
+		if (!pVehicle)
+			return;
+
+		IVehicleMovement* pMove = pVehicle->GetMovement();
+		if (!pMove)
+			return;
+
+		IActor* pDriver = pVehicle->GetDriver();
+		if (pDriver && pDriver->GetEntityId() != actorId)
+			return;
+
+		CMovementRequest stopReq;
+		stopReq.ClearMoveTarget();
+		stopReq.ClearLookTarget();
+		stopReq.ClearDesiredSpeed();
+		stopReq.ClearForcedNavigation();
+		pMove->RequestMovement(stopReq);
+		pMove->ResetInput();
+		pMove->StopEngine();
+	}
+}
+
 IEntity* CPlayer::LinkToVehicle(EntityId vehicleId)
 {
+	IVehicle* pPrevVehicle = (vehicleId == 0 && gEnv->bServer && !IsPlayer()) ? GetLinkedVehicle() : nullptr;
 	IEntity* pLinkedEntity = CActor::LinkToVehicle(vehicleId);
+
+	if (!pLinkedEntity && pPrevVehicle)
+	{
+		m_aiDriving = false;
+		m_aiDriveSpeed = 0.0f;
+		m_aiDriveWantExit = false;
+		ReleaseAIVehicleControl(pPrevVehicle, GetEntityId());
+	}
 
 	if (pLinkedEntity)
 	{
@@ -4516,6 +4599,9 @@ void CPlayer::SetHealth(int health)
 	float oldHealth = m_health;
 	CActor::SetHealth(health);
 
+	if (gEnv->bServer && !IsPlayer() && m_health != oldHealth)
+		GetGameObject()->ChangedNetworkState(ASPECT_HEALTH);
+
 	OnHealthChanged(health);
 
 	if (health <= 0)
@@ -4981,6 +5067,1541 @@ bool CPlayer::SetAspectProfile(EEntityAspects aspect, uint8 profile)
 	return res;
 }
 
+namespace
+{
+	// =========================================================================
+	// Cached AutoTurret / AutoTurretAA hazard zones for AI avoidance
+	// =========================================================================
+	struct STurretHazard
+	{
+		Vec3 pos;
+		int teamId;
+		float avoidRadius;
+	};
+
+	std::vector<STurretHazard> g_turretHazards;
+	std::string g_turretCacheLevel;
+	float g_turretCacheTime = -100.0f;
+
+	void RefreshTurretHazards(CGameRules* pGameRules, float now)
+	{
+		if (!gEnv->pEntitySystem || !gEnv->pGame || !gEnv->pGame->GetIGameFramework() || !pGameRules)
+			return;
+
+		const char* levelName = gEnv->pGame->GetIGameFramework()->GetLevelName();
+		const std::string curLevel = levelName ? levelName : "";
+		if (curLevel != g_turretCacheLevel)
+		{
+			g_turretCacheLevel = curLevel;
+			g_turretHazards.clear();
+			g_turretCacheTime = -100.0f;
+		}
+
+		if (now >= g_turretCacheTime && (now - g_turretCacheTime) < 1.0f)
+			return;
+		g_turretCacheTime = now;
+		g_turretHazards.clear();
+
+		IEntityClass* pTurretClass = gEnv->pEntitySystem->GetClassRegistry()->FindClass("AutoTurret");
+		IEntityClass* pAAClass = gEnv->pEntitySystem->GetClassRegistry()->FindClass("AutoTurretAA");
+		if (!pTurretClass && !pAAClass)
+			return;
+
+		IItemSystem* pItemSystem = gEnv->pGame->GetIGameFramework()->GetIItemSystem();
+		IEntityItPtr pIt = gEnv->pEntitySystem->GetEntityIterator();
+		while (IEntity* pEnt = pIt->Next())
+		{
+			IEntityClass* pCls = pEnt->GetClass();
+			if (!pCls || (pCls != pTurretClass && pCls != pAAClass))
+				continue;
+			if (pEnt->IsHidden())
+				continue;
+
+			const EntityId eid = pEnt->GetId();
+			const int team = pGameRules->GetTeam(eid);
+			if (team <= 0)
+				continue;
+
+			if (pItemSystem)
+			{
+				if (IItem* pItem = pItemSystem->GetItem(eid))
+				{
+					if (static_cast<CItem*>(pItem)->IsDestroyed())
+						continue;
+				}
+			}
+
+			float radius = (pCls == pTurretClass) ? 55.0f : 42.0f;
+			if (IScriptTable* pST = pEnt->GetScriptTable())
+			{
+				SmartScriptTable props;
+				SmartScriptTable turretProps;
+				if (pST->GetValue("Properties", props) && props->GetValue("GunTurret", turretProps))
+				{
+					float r = 0.0f;
+					if (pCls == pTurretClass && turretProps->GetValue("MGRange", r) && r > 5.0f)
+						radius = clamp_tpl(r + 8.0f, 35.0f, 80.0f);
+					else if (pCls == pAAClass && turretProps->GetValue("RocketRange", r) && r > 5.0f)
+						radius = clamp_tpl(r + 6.0f, 35.0f, 80.0f);
+				}
+			}
+
+			g_turretHazards.push_back({ pEnt->GetWorldPos(), team, radius });
+		}
+	}
+
+	float GetEnemyTurretPenalty(const Vec3& pos, int myTeam)
+	{
+		if (myTeam <= 0 || g_turretHazards.empty())
+			return 0.0f;
+
+		float penalty = 0.0f;
+		for (const STurretHazard& th : g_turretHazards)
+		{
+			if (th.teamId == myTeam)
+				continue;
+			const float dx = pos.x - th.pos.x;
+			const float dy = pos.y - th.pos.y;
+			const float distSq = dx * dx + dy * dy;
+			const float rSq = th.avoidRadius * th.avoidRadius;
+			if (distSq < rSq)
+			{
+				const float innerSq = rSq * 0.42f;
+				penalty += (distSq < innerSq) ? 65.0f : 28.0f;
+			}
+		}
+		return penalty;
+	}
+
+	bool IsPointGuardedByEnemyTurret(const Vec3& pos, int myTeam)
+	{
+		if (myTeam <= 0)
+			return false;
+		for (const STurretHazard& th : g_turretHazards)
+		{
+			if (th.teamId == myTeam)
+				continue;
+			const float dx = pos.x - th.pos.x;
+			const float dy = pos.y - th.pos.y;
+			if (dx * dx + dy * dy < th.avoidRadius * th.avoidRadius)
+				return true;
+		}
+		return false;
+	}
+
+	Vec3 ApplyTurretAvoidance(const Vec3& myPos, const Vec3& moveDir, int myTeam)
+	{
+		if (myTeam <= 0 || g_turretHazards.empty())
+			return moveDir;
+
+		Vec3 outDir = moveDir;
+		Vec3 fleeVec(0.0f, 0.0f, 0.0f);
+		bool insideHazard = false;
+
+		for (const STurretHazard& th : g_turretHazards)
+		{
+			if (th.teamId == myTeam)
+				continue;
+			Vec3 away = myPos - th.pos;
+			away.z = 0.0f;
+			const float dist = away.GetLength();
+			if (dist < 0.05f)
+				away.Set(1.0f, 0.0f, 0.0f);
+			else
+				away /= dist;
+
+			if (dist < th.avoidRadius)
+			{
+				// Actively push away from enemy turret kill zone
+				const float urgency = 1.0f + (th.avoidRadius - dist) / th.avoidRadius;
+				fleeVec += away * urgency;
+				insideHazard = true;
+			}
+			else if (dist < th.avoidRadius + 10.0f && outDir.len2() > 0.01f)
+			{
+				// Just outside perimeter: prevent steering inward toward the turret
+				const float toward = outDir.Dot(-away);
+				if (toward > 0.0f)
+					outDir += away * (toward + 0.15f);
+			}
+		}
+
+		if (insideHazard && fleeVec.len2() > 0.01f)
+		{
+			fleeVec.Normalize();
+			// Blend lightly with intended direction so bot skirts around instead of stopping
+			if (outDir.len2() > 0.01f)
+				outDir = (fleeVec * 1.6f + outDir * 0.4f).GetNormalizedSafe(fleeVec);
+			else
+				outDir = fleeVec;
+		}
+		else if (outDir.len2() > 0.01f)
+		{
+			outDir.Normalize();
+		}
+
+		return outDir;
+	}
+
+	// =========================================================================
+	// Cached road sector AABBs (eERType_RoadObject_NEW) and reconstructed
+	// tunnel road floor triangles from `roundtunnel` brushes (eERType_Brush)
+	// =========================================================================
+	struct SRoadBox
+	{
+		float minX, minY, maxX, maxY;
+	};
+
+	struct STunnelTri
+	{
+		float ax, ay, bx, by, cx, cy;
+		float minX, minY, maxX, maxY;
+		float minZ, maxZ;
+	};
+
+	struct STunnelBrush
+	{
+		float minX, minY, maxX, maxY;
+		float minZ, maxZ;
+		std::vector<STunnelTri> floorTris;
+	};
+
+	std::vector<SRoadBox> g_roadBoxes;
+	std::vector<STunnelBrush> g_tunnelBrushes;
+	std::vector<STunnelBrush> g_bridgeBrushes;
+	std::string g_roadCacheLevel;
+
+	bool ContainsCaseInsensitive(const char* haystack, const char* needle)
+	{
+		if (!haystack || !needle || !needle[0])
+			return false;
+		for (const char* h = haystack; *h; ++h)
+		{
+			const char* hp = h;
+			const char* np = needle;
+			while (*hp && *np)
+			{
+				char hc = (*hp >= 'A' && *hp <= 'Z') ? static_cast<char>(*hp + 32) : *hp;
+				char nc = (*np >= 'A' && *np <= 'Z') ? static_cast<char>(*np + 32) : *np;
+				if (hc != nc)
+					break;
+				++hp;
+				++np;
+			}
+			if (!*np)
+				return true;
+		}
+		return false;
+	}
+
+	void AddTunnelTri(STunnelBrush& tb, const Vec3& w0, const Vec3& w1, const Vec3& w2)
+	{
+		STunnelTri tri;
+		tri.ax = w0.x; tri.ay = w0.y;
+		tri.bx = w1.x; tri.by = w1.y;
+		tri.cx = w2.x; tri.cy = w2.y;
+		tri.minX = min(w0.x, min(w1.x, w2.x));
+		tri.minY = min(w0.y, min(w1.y, w2.y));
+		tri.maxX = max(w0.x, max(w1.x, w2.x));
+		tri.maxY = max(w0.y, max(w1.y, w2.y));
+		tri.minZ = min(w0.z, min(w1.z, w2.z));
+		tri.maxZ = max(w0.z, max(w1.z, w2.z));
+
+		if (tb.floorTris.empty())
+		{
+			tb.minX = tri.minX; tb.minY = tri.minY;
+			tb.maxX = tri.maxX; tb.maxY = tri.maxY;
+			tb.minZ = tri.minZ; tb.maxZ = tri.maxZ;
+		}
+		else
+		{
+			tb.minX = min(tb.minX, tri.minX); tb.minY = min(tb.minY, tri.minY);
+			tb.maxX = max(tb.maxX, tri.maxX); tb.maxY = max(tb.maxY, tri.maxY);
+			tb.minZ = min(tb.minZ, tri.minZ); tb.maxZ = max(tb.maxZ, tri.maxZ);
+		}
+		tb.floorTris.push_back(tri);
+	}
+
+	float PointToSegDistSq2D(float px, float py, float ax, float ay, float bx, float by)
+	{
+		const float abx = bx - ax;
+		const float aby = by - ay;
+		const float lenSq = abx * abx + aby * aby;
+		if (lenSq < 1e-6f)
+		{
+			const float dx = px - ax;
+			const float dy = py - ay;
+			return dx * dx + dy * dy;
+		}
+		const float t = clamp_tpl(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0f, 1.0f);
+		const float cx = ax + abx * t;
+		const float cy = ay + aby * t;
+		const float dx = px - cx;
+		const float dy = py - cy;
+		return dx * dx + dy * dy;
+	}
+
+	float PointToTriDistSq2D(float px, float py, const STunnelTri& tri)
+	{
+		const float d1 = (px - tri.bx) * (tri.ay - tri.by) - (tri.ax - tri.bx) * (py - tri.by);
+		const float d2 = (px - tri.cx) * (tri.by - tri.cy) - (tri.bx - tri.cx) * (py - tri.cy);
+		const float d3 = (px - tri.ax) * (tri.cy - tri.ay) - (tri.cx - tri.ax) * (py - tri.ay);
+		const bool hasNeg = (d1 < 0.0f) || (d2 < 0.0f) || (d3 < 0.0f);
+		const bool hasPos = (d1 > 0.0f) || (d2 > 0.0f) || (d3 > 0.0f);
+		if (!(hasNeg && hasPos))
+			return 0.0f;
+
+		const float e1 = PointToSegDistSq2D(px, py, tri.ax, tri.ay, tri.bx, tri.by);
+		const float e2 = PointToSegDistSq2D(px, py, tri.bx, tri.by, tri.cx, tri.cy);
+		const float e3 = PointToSegDistSq2D(px, py, tri.cx, tri.cy, tri.ax, tri.ay);
+		return min(e1, min(e2, e3));
+	}
+
+	void ExtractRoadBrushFloor(IRenderNode* pNode, STunnelBrush& outBrush, bool isBridge)
+	{
+		outBrush.floorTris.clear();
+		if (!pNode)
+			return;
+
+		Matrix34 mat;
+		mat.SetIdentity();
+		IStatObj* pStatObj = pNode->GetEntityStatObj(0, 0, &mat);
+		if (!pStatObj)
+			return;
+
+		const AABB wsBB = pNode->GetBBox();
+		if (wsBB.IsReset())
+			return;
+		// Tunnels: keep lower 45% to exclude roof. Bridges: keep full vertical span (deck may sit at top/middle above trusses).
+		const float floorCutoffZ = wsBB.min.z + (wsBB.max.z - wsBB.min.z) * 0.45f;
+		const float minCrossLen = isBridge ? 0.5f : 0.2f; // area >= 0.25 m^2 for bridges (filters thin trusses), 0.1 m^2 for tunnels
+
+		// Primary: extract exact drivable floor/deck triangles from physics mesh (works for straight, curved & sloped geometry)
+		phys_geometry* pPhysGeom = pStatObj->GetPhysGeom(0);
+		if (pPhysGeom && pPhysGeom->pGeom && pPhysGeom->pGeom->GetType() == GEOM_TRIMESH)
+		{
+			const mesh_data* pMesh = static_cast<const mesh_data*>(pPhysGeom->pGeom->GetData());
+			if (pMesh && pMesh->pVertices && pMesh->pIndices && pMesh->nTris > 0)
+			{
+				for (int pass = 0; pass < 2 && outBrush.floorTris.empty(); ++pass)
+				{
+					const bool allowFlipped = (pass == 1);
+					for (int t = 0; t < pMesh->nTris; ++t)
+					{
+						const int i0 = pMesh->pIndices[t * 3 + 0];
+						const int i1 = pMesh->pIndices[t * 3 + 1];
+						const int i2 = pMesh->pIndices[t * 3 + 2];
+						if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pMesh->nVertices || i1 >= pMesh->nVertices || i2 >= pMesh->nVertices)
+							continue;
+
+						const Vec3 w0 = mat.TransformPoint(pMesh->pVertices[i0]);
+						const Vec3 w1 = mat.TransformPoint(pMesh->pVertices[i1]);
+						const Vec3 w2 = mat.TransformPoint(pMesh->pVertices[i2]);
+
+						if (!isBridge)
+						{
+							const float triCenterZ = (w0.z + w1.z + w2.z) * (1.0f / 3.0f);
+							if (triCenterZ > floorCutoffZ)
+								continue;
+						}
+
+						const Vec3 cross = (w1 - w0).Cross(w2 - w0);
+						const float len = cross.GetLength();
+						if (len < minCrossLen)
+							continue;
+
+						const float nz = cross.z / len;
+						if (allowFlipped ? (fabsf(nz) > 0.65f) : (nz > 0.65f))
+						{
+							AddTunnelTri(outBrush, w0, w1, w2);
+						}
+					}
+				}
+			}
+		}
+
+		// Fallback: reconstruct oriented floor/deck quad from local AABB + world matrix (pos, rotation, scale)
+		if (outBrush.floorTris.empty())
+		{
+			const Vec3 bMin = pStatObj->GetBoxMin();
+			const Vec3 bMax = pStatObj->GetBoxMax();
+			const float extX = fabsf(bMax.x - bMin.x);
+			const float extY = fabsf(bMax.y - bMin.y);
+			const float floorZ = bMin.z + (bMax.z - bMin.z) * (isBridge ? 0.85f : 0.15f);
+
+			// Trim the narrow width axis slightly so bots stay centered between walls/railings
+			const float cx = (bMin.x + bMax.x) * 0.5f;
+			const float cy = (bMin.y + bMax.y) * 0.5f;
+			const float hx = (extX >= extY) ? (extX * 0.5f) : (extX * 0.35f);
+			const float hy = (extY > extX) ? (extY * 0.5f) : (extY * 0.35f);
+
+			const Vec3 c0 = mat.TransformPoint(Vec3(cx - hx, cy - hy, floorZ));
+			const Vec3 c1 = mat.TransformPoint(Vec3(cx + hx, cy - hy, floorZ));
+			const Vec3 c2 = mat.TransformPoint(Vec3(cx + hx, cy + hy, floorZ));
+			const Vec3 c3 = mat.TransformPoint(Vec3(cx - hx, cy + hy, floorZ));
+			AddTunnelTri(outBrush, c0, c1, c2);
+			AddTunnelTri(outBrush, c0, c2, c3);
+		}
+	}
+
+	bool HasRoadNetwork()
+	{
+		return !g_roadBoxes.empty() || !g_tunnelBrushes.empty() || !g_bridgeBrushes.empty();
+	}
+
+	void RefreshRoadCache()
+	{
+		if (!gEnv->p3DEngine || !gEnv->pGame || !gEnv->pGame->GetIGameFramework())
+			return;
+
+		const char* levelName = gEnv->pGame->GetIGameFramework()->GetLevelName();
+		const std::string curLevel = levelName ? levelName : "";
+		if (curLevel == g_roadCacheLevel && !curLevel.empty())
+			return;
+
+		g_roadCacheLevel = curLevel;
+		g_roadBoxes.clear();
+		g_tunnelBrushes.clear();
+		g_bridgeBrushes.clear();
+
+		// 1. Standard terrain-projected road sectors
+		const uint32 roadCount = gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nullptr);
+		if (roadCount > 0)
+		{
+			std::vector<IRenderNode*> nodes(roadCount, nullptr);
+			gEnv->p3DEngine->GetObjectsByType(eERType_RoadObject_NEW, nodes.data());
+
+			g_roadBoxes.reserve(roadCount);
+			for (IRenderNode* pNode : nodes)
+			{
+				if (!pNode)
+					continue;
+				const AABB bb = pNode->GetBBox();
+				if (bb.IsReset())
+					continue;
+				g_roadBoxes.push_back({ bb.min.x, bb.min.y, bb.max.x, bb.max.y });
+			}
+		}
+
+		// 2. Reconstruct tunnel floors (`roundtunnel`) and bridge decks (`bridge`)
+		size_t totalTunnelTris = 0;
+		size_t totalBridgeTris = 0;
+		const uint32 brushCount = gEnv->p3DEngine->GetObjectsByType(eERType_Brush, nullptr);
+		if (brushCount > 0)
+		{
+			std::vector<IRenderNode*> brushes(brushCount, nullptr);
+			gEnv->p3DEngine->GetObjectsByType(eERType_Brush, brushes.data());
+
+			for (IRenderNode* pNode : brushes)
+			{
+				if (!pNode)
+					continue;
+				Matrix34 mat;
+				IStatObj* pStatObj = pNode->GetEntityStatObj(0, 0, &mat);
+				const char* pName = pNode->GetName();
+				const char* pPath = pStatObj ? pStatObj->GetFilePath() : nullptr;
+				const char* pGeo = pStatObj ? pStatObj->GetGeoName() : nullptr;
+
+				const bool matchTunnel = ContainsCaseInsensitive(pName, "roundtunnel") ||
+					ContainsCaseInsensitive(pPath, "roundtunnel") ||
+					ContainsCaseInsensitive(pGeo, "roundtunnel");
+				const bool matchBridge = !matchTunnel && (
+					ContainsCaseInsensitive(pName, "bridge") ||
+					ContainsCaseInsensitive(pPath, "bridge") ||
+					ContainsCaseInsensitive(pGeo, "bridge"));
+				if (!matchTunnel && !matchBridge)
+					continue;
+
+				if (matchTunnel)
+				{
+					STunnelBrush tb;
+					ExtractRoadBrushFloor(pNode, tb, false);
+					if (!tb.floorTris.empty())
+					{
+						totalTunnelTris += tb.floorTris.size();
+						g_tunnelBrushes.push_back(std::move(tb));
+					}
+				}
+				else if (matchBridge)
+				{
+					STunnelBrush bb;
+					ExtractRoadBrushFloor(pNode, bb, true);
+					if (!bb.floorTris.empty())
+					{
+						totalBridgeTris += bb.floorTris.size();
+						g_bridgeBrushes.push_back(std::move(bb));
+					}
+				}
+			}
+		}
+
+		CryLogAlways("$3[CryMP] AI road cache (%s): %u road sectors, %u roundtunnel brushes (%u tris), %u bridge brushes (%u tris).",
+			curLevel.c_str(),
+			static_cast<unsigned int>(g_roadBoxes.size()),
+			static_cast<unsigned int>(g_tunnelBrushes.size()),
+			static_cast<unsigned int>(totalTunnelTris),
+			static_cast<unsigned int>(g_bridgeBrushes.size()),
+			static_cast<unsigned int>(totalBridgeTris));
+	}
+
+	bool IsPointOnBrushList(const std::vector<STunnelBrush>& list, float x, float y, float z, bool checkZ, float margin)
+	{
+		const float marginSq = margin * margin;
+		for (const STunnelBrush& tb : list)
+		{
+			if (x < tb.minX - margin || x > tb.maxX + margin ||
+				y < tb.minY - margin || y > tb.maxY + margin)
+				continue;
+			if (checkZ && (z < tb.minZ - 2.5f || z > tb.maxZ + 4.0f))
+				continue;
+
+			for (const STunnelTri& tri : tb.floorTris)
+			{
+				if (x < tri.minX - margin || x > tri.maxX + margin ||
+					y < tri.minY - margin || y > tri.maxY + margin)
+					continue;
+				if (checkZ && (z < tri.minZ - 2.5f || z > tri.maxZ + 4.0f))
+					continue;
+				if (PointToTriDistSq2D(x, y, tri) <= marginSq)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	bool IsPointOnRoadAt(float x, float y, float z, float roadMargin, float brushMargin)
+	{
+		for (const SRoadBox& rb : g_roadBoxes)
+		{
+			if (x >= rb.minX - roadMargin && x <= rb.maxX + roadMargin &&
+				y >= rb.minY - roadMargin && y <= rb.maxY + roadMargin)
+				return true;
+		}
+		if (!g_tunnelBrushes.empty() && IsPointOnBrushList(g_tunnelBrushes, x, y, z, true, brushMargin))
+			return true;
+		if (!g_bridgeBrushes.empty() && IsPointOnBrushList(g_bridgeBrushes, x, y, z, true, brushMargin))
+			return true;
+		return false;
+	}
+
+	bool IsPointOnRoad(float x, float y, float margin)
+	{
+		for (const SRoadBox& rb : g_roadBoxes)
+		{
+			if (x >= rb.minX - margin && x <= rb.maxX + margin &&
+				y >= rb.minY - margin && y <= rb.maxY + margin)
+				return true;
+		}
+		const float bm = min(margin, 2.0f);
+		if (!g_tunnelBrushes.empty() && IsPointOnBrushList(g_tunnelBrushes, x, y, 0.0f, false, bm))
+			return true;
+		if (!g_bridgeBrushes.empty() && IsPointOnBrushList(g_bridgeBrushes, x, y, 0.0f, false, bm))
+			return true;
+		return false;
+	}
+
+	// Tunnel detection: bot/vehicle is underneath terrain height (with small jitter tolerance)
+	bool IsPosInTunnel(const Vec3& pos)
+	{
+		if (!gEnv->p3DEngine)
+			return false;
+		const float terrainZ = gEnv->p3DEngine->GetTerrainElevation(pos.x, pos.y);
+		return (pos.z < terrainZ - 0.5f);
+	}
+
+	// Probes physical ground/tunnel-floor/bridge height straight down near refZ (handles terrain holes & tunnels)
+	bool SamplePhysicalFloorZ(float x, float y, float refZ, IPhysicalEntity* pSkip, float& outZ)
+	{
+		if (!gEnv->pPhysicalWorld)
+			return false;
+		const unsigned int objFlags = ent_static | ent_rigid | ent_sleeping_rigid | ent_terrain;
+		const int rayFlags = (geom_colltype_player << rwi_colltype_bit) | rwi_stop_at_pierceable | rwi_ignore_noncolliding;
+		IPhysicalEntity** ppSkip = pSkip ? &pSkip : nullptr;
+		const int nSkip = pSkip ? 1 : 0;
+
+		ray_hit hit;
+		const Vec3 start(x, y, refZ + 2.5f);
+		const Vec3 dir(0.0f, 0.0f, -6.0f);
+		if (gEnv->pPhysicalWorld->RayWorldIntersection(start, dir, objFlags, rayFlags, &hit, 1, ppSkip, nSkip) != 0)
+		{
+			outZ = hit.pt.z;
+			return true;
+		}
+		return false;
+	}
+
+	bool IsEdgeClear(const Vec3& fromPos, const Vec3& toPos, float halfWidth, float maxUpSlope, float maxDropSlope, IPhysicalEntity* pSkip, Vec3* pOutHitNormal = nullptr, float* pOutHitDist = nullptr)
+	{
+		if (pOutHitNormal)
+			pOutHitNormal->zero();
+		if (pOutHitDist)
+			*pOutHitDist = 1e30f;
+
+		Vec3 delta = toPos - fromPos;
+		delta.z = 0.0f;
+		const float edgeLen = delta.GetLength();
+		if (edgeLen < 0.05f)
+			return true;
+
+		const Vec3 dir = delta / edgeLen;
+		const Vec3 side(-dir.y, dir.x, 0.0f);
+
+		float z0 = fromPos.z;
+		float z1 = toPos.z;
+		const bool inTunnel = IsPosInTunnel(fromPos);
+		const bool toOnRoad = IsPointOnRoad(toPos.x, toPos.y, 2.5f);
+		const Vec3 midPt = (fromPos + toPos) * 0.5f;
+		const bool midOnRoad = IsPointOnRoad(midPt.x, midPt.y, 2.5f);
+
+		float physZ0 = 0.0f, physZ1 = 0.0f;
+		const bool hasPhys0 = SamplePhysicalFloorZ(fromPos.x, fromPos.y, fromPos.z, pSkip, physZ0);
+		const bool hasPhys1 = SamplePhysicalFloorZ(toPos.x, toPos.y, hasPhys0 ? physZ0 : fromPos.z, pSkip, physZ1);
+
+		if (inTunnel || (toOnRoad && hasPhys1))
+		{
+			// Inside tunnels or over bridges, always trust the physical road/floor surface instead of terrain height/roof
+			z0 = hasPhys0 ? physZ0 : fromPos.z;
+			z1 = hasPhys1 ? physZ1 : z0;
+			const float surfSlope = (z1 - z0) / edgeLen;
+			if (surfSlope > maxUpSlope || surfSlope < -maxDropSlope)
+				return false;
+		}
+		else if (I3DEngine* pEngine = gEnv->p3DEngine)
+		{
+			const float hFrom = pEngine->GetTerrainElevation(fromPos.x, fromPos.y);
+			const float hTo = pEngine->GetTerrainElevation(toPos.x, toPos.y);
+			const float hMid = pEngine->GetTerrainElevation(midPt.x, midPt.y);
+
+			// If physical floor differs from terrain (tunnel/bridge/indoor floor), prefer the physical floor
+			const bool usePhysSurface = (hasPhys0 && hasPhys1 && (fabsf(hFrom - physZ0) > 2.5f || fabsf(hTo - physZ1) > 2.5f));
+			if (usePhysSurface)
+			{
+				z0 = physZ0;
+				z1 = physZ1;
+				const float surfSlope = (z1 - z0) / edgeLen;
+				if (surfSlope > maxUpSlope || surfSlope < -maxDropSlope)
+					return false;
+			}
+			else
+			{
+				if (!midOnRoad && !toOnRoad)
+				{
+					const float waterTo = pEngine->GetWaterLevel(&toPos);
+					const float waterMid = pEngine->GetWaterLevel(&midPt);
+					if (hTo < waterTo - 0.65f || hMid < waterMid - 0.65f)
+						return false;
+				}
+
+				const float upSlope1 = (hMid - hFrom) / (edgeLen * 0.5f);
+				const float upSlope2 = (hTo - hMid) / (edgeLen * 0.5f);
+				const float upSlopeFull = (hTo - hFrom) / edgeLen;
+				if (upSlope1 > maxUpSlope || upSlope2 > maxUpSlope || upSlopeFull > maxUpSlope)
+					return false;
+				if (upSlope1 < -maxDropSlope || upSlope2 < -maxDropSlope || upSlopeFull < -maxDropSlope)
+					return false;
+
+				z0 = max(fromPos.z, hFrom);
+				z1 = max(toPos.z, hTo);
+			}
+		}
+		const unsigned int objFlags = ent_static | ent_rigid | ent_sleeping_rigid | ent_terrain;
+		// Match CryEngine 2 player movement collision flags (ignores foliage/triggers/ray-only proxies)
+		const int rayFlags = (geom_colltype_player << rwi_colltype_bit) | rwi_stop_at_pierceable | rwi_ignore_noncolliding;
+		IPhysicalEntity** ppSkip = pSkip ? &pSkip : nullptr;
+		const int nSkip = pSkip ? 1 : 0;
+
+		ray_hit hit;
+		auto rayBlocked = [&](const Vec3& a, const Vec3& b) -> bool
+		{
+			if (gEnv->pPhysicalWorld->RayWorldIntersection(a, b - a, objFlags, rayFlags, &hit, 1, ppSkip, nSkip) != 0)
+			{
+				if (pOutHitNormal)
+				{
+					Vec3 n(hit.n.x, hit.n.y, 0.0f);
+					if (n.len2() > 0.001f)
+						n.Normalize();
+					*pOutHitNormal = n;
+				}
+				if (pOutHitDist)
+					*pOutHitDist = hit.dist;
+				return true;
+			}
+			return false;
+		};
+
+		// Low shin height (catches low concrete barriers, curbs, fallen obstacles)
+		if (rayBlocked(Vec3(fromPos.x, fromPos.y, z0 + 0.35f), Vec3(toPos.x, toPos.y, z1 + 0.35f)))
+			return false;
+
+		// Knee height (catches fences, crates, barriers, rocks)
+		if (rayBlocked(Vec3(fromPos.x, fromPos.y, z0 + 0.65f), Vec3(toPos.x, toPos.y, z1 + 0.65f)))
+			return false;
+
+		// Waist/chest height (catches walls, brushes, buildings, parked vehicles)
+		if (rayBlocked(Vec3(fromPos.x, fromPos.y, z0 + 1.15f), Vec3(toPos.x, toPos.y, z1 + 1.15f)))
+			return false;
+
+		// Head height (catches low overhangs/door lintels)
+		if (rayBlocked(Vec3(fromPos.x, fromPos.y, z0 + 1.65f), Vec3(toPos.x, toPos.y, z1 + 1.65f)))
+			return false;
+
+		// Shoulder-width sweeps at waist height so bots don't clip brush corners
+		if (halfWidth > 0.05f)
+		{
+			const Vec3 off = side * halfWidth;
+			if (rayBlocked(Vec3(fromPos.x + off.x, fromPos.y + off.y, z0 + 1.05f), Vec3(toPos.x + off.x, toPos.y + off.y, z1 + 1.05f)))
+				return false;
+			if (rayBlocked(Vec3(fromPos.x - off.x, fromPos.y - off.y, z0 + 1.05f), Vec3(toPos.x - off.x, toPos.y - off.y, z1 + 1.05f)))
+				return false;
+		}
+
+		return true;
+	}
+
+	bool IsDirectionWalkable(const Vec3& fromPos, const Vec3& dir, float probeDist, float halfWidth, float maxUpSlope, float maxDropSlope, IPhysicalEntity* pSkip)
+	{
+		return IsEdgeClear(fromPos, fromPos + dir * probeDist, halfWidth, maxUpSlope, maxDropSlope, pSkip);
+	}
+
+	// Pick the clearest open escape direction around 360 deg (biasing toward preferredDir, and strictly preferring roads in tunnels)
+	Vec3 FindClearestEscapeDir(const Vec3& fromPos, const Vec3& preferredDir, float maxUpSlope, float maxDropSlope, float preferSign, IPhysicalEntity* pSkip)
+	{
+		Vec3 bestDir(-preferredDir.y * preferSign, preferredDir.x * preferSign, 0.0f);
+		if (bestDir.len2() < 0.01f)
+			bestDir.Set(1.0f, 0.0f, 0.0f);
+		float bestScore = -1e30f;
+
+		const bool inTunnel = IsPosInTunnel(fromPos) && HasRoadNetwork();
+		const float tunnelRoadMargin = 4.5f;
+		const float tunnelBrushMargin = 1.5f;
+
+		const int kDirs = 12;
+		const float kStep = 6.2831853f / static_cast<float>(kDirs);
+		for (int i = 0; i < kDirs; ++i)
+		{
+			const float ang = static_cast<float>(i) * kStep;
+			const Vec3 d(cosf(ang), sinf(ang), 0.0f);
+			float hitDist = 8.0f;
+			Vec3 hitN(0.0f, 0.0f, 0.0f);
+			const Vec3 endPt = fromPos + d * 8.0f;
+			const bool clear = IsEdgeClear(fromPos, endPt, 0.35f, maxUpSlope, maxDropSlope, pSkip, &hitN, &hitDist);
+			const float distVal = clear ? 8.0f : min(hitDist, 8.0f);
+			const float align = (preferredDir.len2() > 0.01f) ? d.Dot(preferredDir) : 0.0f;
+			float score = distVal + align * 1.2f;
+			if (inTunnel)
+			{
+				const Vec3 midPt = fromPos + d * 4.0f;
+				if (IsPointOnRoadAt(endPt.x, endPt.y, fromPos.z, tunnelRoadMargin, tunnelBrushMargin) &&
+					IsPointOnRoadAt(midPt.x, midPt.y, fromPos.z, tunnelRoadMargin, tunnelBrushMargin))
+					score += 12.0f;
+				else if (IsPointOnRoadAt(midPt.x, midPt.y, fromPos.z, tunnelRoadMargin, tunnelBrushMargin))
+					score += 6.0f;
+			}
+			if (score > bestScore)
+			{
+				bestScore = score;
+				bestDir = d;
+			}
+		}
+
+		return bestDir.GetNormalizedSafe(Vec3(1.0f, 0.0f, 0.0f));
+	}
+
+	Vec3 SteerAroundObstaclesAndSlopes(const Vec3& fromPos, const Vec3& desiredDir, float probeDist, float halfWidth, float maxUpSlope, float maxDropSlope, float preferSign, IPhysicalEntity* pSkip, bool* pbBlocked, Vec3* pOutWallNormal = nullptr)
+	{
+		if (pbBlocked)
+			*pbBlocked = false;
+		if (pOutWallNormal)
+			pOutWallNormal->zero();
+
+		if (desiredDir.len2() < 0.01f)
+			return desiredDir;
+
+		const bool inTunnel = IsPosInTunnel(fromPos) && HasRoadNetwork();
+		const float roadMargin = 4.5f;
+		const float tunnelMargin = 1.5f;
+		auto onRoadIfTunnel = [&](const Vec3& dir, float dist) -> bool
+		{
+			if (!inTunnel)
+				return true;
+			const Vec3 pt = fromPos + dir * dist;
+			return IsPointOnRoadAt(pt.x, pt.y, fromPos.z, roadMargin, tunnelMargin);
+		};
+
+		Vec3 hitNormal(0.0f, 0.0f, 0.0f);
+		float hitDist = probeDist;
+		if (onRoadIfTunnel(desiredDir, probeDist) &&
+			IsEdgeClear(fromPos, fromPos + desiredDir * probeDist, halfWidth, maxUpSlope, maxDropSlope, pSkip, &hitNormal, &hitDist))
+			return desiredDir;
+
+		if (pbBlocked)
+			*pbBlocked = true;
+		if (pOutWallNormal)
+			*pOutWallNormal = hitNormal;
+
+		// If we hit a wall with a valid normal, prefer sliding parallel along the wall (staying on road inside tunnels)
+		if (hitNormal.len2() > 0.01f)
+		{
+			const Vec3 t1(-hitNormal.y, hitNormal.x, 0.0f);
+			const Vec3 t2(hitNormal.y, -hitNormal.x, 0.0f);
+			const bool preferT1 = (t1.Dot(desiredDir) * preferSign >= t2.Dot(desiredDir) * preferSign);
+			const Vec3 firstT = ((preferT1 ? t1 : t2) + hitNormal * 0.35f).GetNormalizedSafe(hitNormal);
+			const Vec3 secondT = ((preferT1 ? t2 : t1) + hitNormal * 0.35f).GetNormalizedSafe(hitNormal);
+
+			if (onRoadIfTunnel(firstT, 2.4f) && IsDirectionWalkable(fromPos, firstT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
+				return firstT;
+			if (onRoadIfTunnel(secondT, 2.4f) && IsDirectionWalkable(fromPos, secondT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
+				return secondT;
+			if (IsDirectionWalkable(fromPos, firstT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
+				return firstT;
+			if (IsDirectionWalkable(fromPos, secondT, 2.4f, halfWidth * 0.8f, maxUpSlope, maxDropSlope, pSkip))
+				return secondT;
+			if (IsDirectionWalkable(fromPos, firstT, 1.4f, 0.2f, maxUpSlope, maxDropSlope, pSkip))
+				return firstT;
+			if (IsDirectionWalkable(fromPos, secondT, 1.4f, 0.2f, maxUpSlope, maxDropSlope, pSkip))
+				return secondT;
+		}
+
+		// Fan out across wider angles (prefer on-road directions when inside a tunnel)
+		static const float kAnglesRad[] = { 0.52f, 1.05f, 1.57f, 2.09f, 2.62f }; // 30, 60, 90, 120, 150 deg
+		const float passDists[2] = { probeDist, 1.5f };
+		for (int roadPass = inTunnel ? 0 : 1; roadPass < 2; ++roadPass)
+		{
+			const bool requireRoad = (roadPass == 0);
+			for (int p = 0; p < 2; ++p)
+			{
+				const float passDist = passDists[p];
+				const float passHalfW = (passDist < 2.0f) ? 0.2f : (halfWidth * 0.85f);
+				for (float ang : kAnglesRad)
+				{
+					const float s = sinf(ang);
+					const float c = cosf(ang);
+					const Vec3 d1(desiredDir.x * c - desiredDir.y * s * preferSign, desiredDir.x * s * preferSign + desiredDir.y * c, 0.0f);
+					const Vec3 d2(desiredDir.x * c + desiredDir.y * s * preferSign, -desiredDir.x * s * preferSign + desiredDir.y * c, 0.0f);
+
+					if ((!requireRoad || onRoadIfTunnel(d1, passDist)) && IsDirectionWalkable(fromPos, d1, passDist, passHalfW, maxUpSlope, maxDropSlope, pSkip))
+						return d1;
+					if ((!requireRoad || onRoadIfTunnel(d2, passDist)) && IsDirectionWalkable(fromPos, d2, passDist, passHalfW, maxUpSlope, maxDropSlope, pSkip))
+						return d2;
+				}
+			}
+		}
+
+		// Truly boxed in: escape along the clearest ray around 360 deg (away from wall normal if known)
+		const Vec3 bias = (hitNormal.len2() > 0.01f) ? hitNormal : Vec3(-desiredDir.y * preferSign, desiredDir.x * preferSign, 0.0f);
+		return FindClearestEscapeDir(fromPos, bias, maxUpSlope, maxDropSlope, preferSign, pSkip);
+	}
+
+	float GetAIMaxUpSlope()
+	{
+		const float angleDeg = g_pGameCVars ? clamp_tpl(g_pGameCVars->mp_aiMaxSteepAngle, 1.0f, 85.0f) : 20.0f;
+		return tanf(DEG2RAD(angleDeg));
+	}
+
+	// Fast receding-horizon 2D A* pathfinder using live terrain slope + player-colliding wall checks
+	// + enemy turret avoidance + speed-weighted road network (normal paths = speed 1, roads = roadSpeed)
+	void BuildLocalAIPath(const Vec3& startPos, const Vec3& goalPos, int myTeam, float roadSpeed, bool isVehicle, IPhysicalEntity* pSkip, std::vector<Vec3>& outPath)
+	{
+		outPath.clear();
+		RefreshRoadCache();
+
+		Vec3 toGoal = goalPos - startPos;
+		toGoal.z = 0.0f;
+		const float goalDist = toGoal.GetLength();
+
+		const float effectiveRoadSpeed = max(roadSpeed, 0.1f);
+		const float maxPathSpeed = max(1.0f, effectiveRoadSpeed);
+		const bool inTunnel = IsPosInTunnel(startPos);
+		const bool restrictToRoads = inTunnel && HasRoadNetwork();
+		const float roadMargin = isVehicle ? (inTunnel ? 5.5f : 4.0f) : (inTunnel ? 4.5f : 3.0f);
+		const float tunnelMargin = isVehicle ? 1.0f : 1.5f;
+		const bool useRoads = HasRoadNetwork() && (restrictToRoads || fabsf(effectiveRoadSpeed - 1.0f) > 0.01f);
+		const bool startOnRoad = restrictToRoads && IsPointOnRoadAt(startPos.x, startPos.y, startPos.z, roadMargin, tunnelMargin);
+		const float cellSize = isVehicle ? 6.0f : ((inTunnel || goalDist > 50.0f) ? 5.0f : 3.5f);
+		const float halfWidth = isVehicle ? 1.5f : 0.45f;
+		const float aiMaxUpSlope = GetAIMaxUpSlope();
+		const float maxUpSlope = isVehicle ? min(aiMaxUpSlope, 0.40f) : aiMaxUpSlope;
+		const float maxDropSlope = isVehicle ? 0.55f : 0.95f;
+		const int kRadius = 22;
+		const int kDim = kRadius * 2 + 1;
+		const int kTotal = kDim * kDim;
+		const int kMaxExpansions = inTunnel ? 800 : ((useRoads || isVehicle) ? 650 : 480);
+
+		if (goalDist < cellSize)
+		{
+			outPath.push_back(goalPos);
+			return;
+		}
+
+		// Clamp goal to grid window (receding horizon)
+		int gx = static_cast<int>(floorf(toGoal.x / cellSize + 0.5f)) + kRadius;
+		int gy = static_cast<int>(floorf(toGoal.y / cellSize + 0.5f)) + kRadius;
+		if (gx < 1 || gx >= kDim - 1 || gy < 1 || gy >= kDim - 1)
+		{
+			const float maxCoord = static_cast<float>(kRadius - 1);
+			const float invMax = maxCoord / max(fabsf(toGoal.x / cellSize), fabsf(toGoal.y / cellSize));
+			gx = clamp_tpl(static_cast<int>(floorf((toGoal.x / cellSize) * invMax + 0.5f)) + kRadius, 1, kDim - 2);
+			gy = clamp_tpl(static_cast<int>(floorf((toGoal.y / cellSize) * invMax + 0.5f)) + kRadius, 1, kDim - 2);
+		}
+
+		auto cellIndex = [&](int x, int y) -> int { return y * kDim + x; };
+		auto cellWorldPos = [&](int x, int y, float refZ) -> Vec3
+		{
+			const float wx = startPos.x + (x - kRadius) * cellSize;
+			const float wy = startPos.y + (y - kRadius) * cellSize;
+			float wz = refZ;
+			float physZ = 0.0f;
+			if ((inTunnel || IsPointOnRoad(wx, wy, roadMargin)) && SamplePhysicalFloorZ(wx, wy, refZ, pSkip, physZ))
+			{
+				wz = physZ;
+			}
+			else if (!inTunnel && gEnv->p3DEngine)
+			{
+				const float tz = gEnv->p3DEngine->GetTerrainElevation(wx, wy);
+				if (fabsf(tz - refZ) < 6.0f)
+					wz = tz;
+			}
+			return Vec3(wx, wy, wz);
+		};
+		auto heuristic = [&](int x, int y) -> float
+		{
+			const float dx = static_cast<float>(gx - x);
+			const float dy = static_cast<float>(gy - y);
+			const float h = sqrtf(dx * dx + dy * dy);
+			return useRoads ? (h / maxPathSpeed) : h;
+		};
+
+		std::vector<float> gScore(kTotal, 1e30f);
+		std::vector<float> fScore(kTotal, 1e30f);
+		std::vector<float> cellZ(kTotal, startPos.z);
+		std::vector<int> parent(kTotal, -1);
+		std::vector<uint8> state(kTotal, 0); // 0=unseen, 1=open, 2=closed
+		std::vector<int> openList;
+		openList.reserve(kMaxExpansions + 32);
+
+		const int startIdx = cellIndex(kRadius, kRadius);
+		const int goalIdx = cellIndex(gx, gy);
+		gScore[startIdx] = 0.0f;
+		fScore[startIdx] = heuristic(kRadius, kRadius);
+		cellZ[startIdx] = startPos.z;
+		state[startIdx] = 1;
+		openList.push_back(startIdx);
+
+		int bestIdx = startIdx;
+		float bestH = fScore[startIdx];
+		int expansions = 0;
+
+		static const int dx8[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+		static const int dy8[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+		static const float cost8[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.414f, 1.414f, 1.414f, 1.414f };
+
+		while (!openList.empty() && expansions < kMaxExpansions)
+		{
+			// Pop open node with lowest fScore
+			size_t bestOpenPos = 0;
+			float bestF = fScore[openList[0]];
+			for (size_t i = 1; i < openList.size(); ++i)
+			{
+				const float fi = fScore[openList[i]];
+				if (fi < bestF)
+				{
+					bestF = fi;
+					bestOpenPos = i;
+				}
+			}
+			const int curIdx = openList[bestOpenPos];
+			openList[bestOpenPos] = openList.back();
+			openList.pop_back();
+
+			if (curIdx == goalIdx)
+			{
+				bestIdx = curIdx;
+				break;
+			}
+
+			state[curIdx] = 2;
+			++expansions;
+
+			const int cx = curIdx % kDim;
+			const int cy = curIdx / kDim;
+			const float curH = heuristic(cx, cy);
+			if (curH < bestH)
+			{
+				bestH = curH;
+				bestIdx = curIdx;
+			}
+
+			const Vec3 curPos = (curIdx == startIdx) ? startPos : Vec3(startPos.x + (cx - kRadius) * cellSize, startPos.y + (cy - kRadius) * cellSize, cellZ[curIdx]);
+
+			for (int k = 0; k < 8; ++k)
+			{
+				const int nx = cx + dx8[k];
+				const int ny = cy + dy8[k];
+				if (nx < 0 || nx >= kDim || ny < 0 || ny >= kDim)
+					continue;
+				const int nIdx = cellIndex(nx, ny);
+				if (state[nIdx] == 2)
+					continue;
+
+				const Vec3 nextPos = cellWorldPos(nx, ny, curPos.z);
+				const bool nextOnRoad = IsPointOnRoadAt(nextPos.x, nextPos.y, nextPos.z, roadMargin, tunnelMargin);
+
+				// Inside a tunnel, stick 100% to the road network (including reconstructed roundtunnel brush floors)
+				if (restrictToRoads && startOnRoad && !nextOnRoad)
+					continue;
+
+				float baseCost = cost8[k];
+				if (restrictToRoads && !startOnRoad && !nextOnRoad)
+				{
+					// Drifted slightly off-road inside a tunnel: strongly bias snapping back onto the road
+					baseCost *= 6.0f;
+				}
+				else if (useRoads && nextOnRoad)
+				{
+					baseCost /= effectiveRoadSpeed;
+				}
+				const float turretPenalty = GetEnemyTurretPenalty(nextPos, myTeam);
+				const float stepCost = baseCost + turretPenalty;
+				const float tentativeG = gScore[curIdx] + stepCost;
+				if (tentativeG >= gScore[nIdx])
+					continue;
+
+				// Allow a narrower shoulder clearance on the start node so a bot/vehicle pressed against a wall can still plan away
+				const float edgeHalfW = (curIdx == startIdx) ? (isVehicle ? 0.6f : 0.15f) : halfWidth;
+				if (!IsEdgeClear(curPos, nextPos, edgeHalfW, maxUpSlope, maxDropSlope, pSkip))
+					continue;
+
+				// Prevent diagonal corner-cutting through walls/brushes (and off-road inside tunnels)
+				if (k >= 4)
+				{
+					const Vec3 adj1 = cellWorldPos(cx + dx8[k], cy, curPos.z);
+					const Vec3 adj2 = cellWorldPos(cx, cy + dy8[k], curPos.z);
+					if (restrictToRoads && startOnRoad &&
+						(!IsPointOnRoadAt(adj1.x, adj1.y, adj1.z, roadMargin, tunnelMargin) ||
+						 !IsPointOnRoadAt(adj2.x, adj2.y, adj2.z, roadMargin, tunnelMargin)))
+						continue;
+					if (!IsEdgeClear(curPos, adj1, edgeHalfW, maxUpSlope, maxDropSlope, pSkip) ||
+						!IsEdgeClear(curPos, adj2, edgeHalfW, maxUpSlope, maxDropSlope, pSkip))
+						continue;
+				}
+
+				parent[nIdx] = curIdx;
+				cellZ[nIdx] = nextPos.z;
+				gScore[nIdx] = tentativeG;
+				fScore[nIdx] = tentativeG + heuristic(nx, ny);
+				if (state[nIdx] == 0)
+				{
+					state[nIdx] = 1;
+					openList.push_back(nIdx);
+				}
+			}
+		}
+
+		// Reconstruct path (from start -> bestIdx), skipping start cell itself
+		int trace = bestIdx;
+		while (trace != -1 && trace != startIdx)
+		{
+			const int tx = trace % kDim;
+			const int ty = trace / kDim;
+			outPath.push_back(Vec3(startPos.x + (tx - kRadius) * cellSize, startPos.y + (ty - kRadius) * cellSize, cellZ[trace]));
+			trace = parent[trace];
+		}
+
+		// Reverse in-place
+		for (size_t i = 0, j = outPath.size(); i < j; ++i)
+		{
+			--j;
+			if (i < j)
+			{
+				Vec3 tmp = outPath[i];
+				outPath[i] = outPath[j];
+				outPath[j] = tmp;
+			}
+		}
+	}
+}
+
+void CPlayer::SetAIControl(const Vec3& moveDir, const Vec3& lookPos, const Vec3& aimPos, const Vec3& firePos, bool hasFireTarget, bool wantFire, bool wantSprint, bool wantJump)
+{
+	m_aiMoveDir = moveDir;
+	m_aiLookPos = lookPos;
+	m_aiAimPos = aimPos;
+	m_aiFirePos = firePos;
+	m_aiHasFireTarget = hasFireTarget;
+	m_aiWantFire = wantFire;
+	m_aiWantSprint = wantSprint;
+	if (wantJump)
+		m_aiWantJump = true;
+	m_aiControlActive = true;
+}
+
+void CPlayer::ClearAIControl()
+{
+	m_aiMoveDir.zero();
+	m_aiHasFireTarget = false;
+	m_aiWantFire = false;
+	m_aiWantSprint = false;
+	m_aiWantJump = false;
+	m_aiControlActive = false;
+}
+
+void CPlayer::FindAIPath(const Vec3& goalPos, int myTeam, float roadSpeed, bool isVehicle, std::vector<Vec3>& outPath)
+{
+	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
+	if (g_pGame && g_pGame->GetGameRules())
+		RefreshTurretHazards(g_pGame->GetGameRules(), nowTime);
+
+	Vec3 startPos = GetEntity()->GetWorldPos();
+	IPhysicalEntity* pSkip = GetEntity()->GetPhysics();
+	if (IVehicle* pVeh = GetLinkedVehicle())
+	{
+		startPos = pVeh->GetEntity()->GetWorldPos();
+		if (IPhysicalEntity* pVehPhys = pVeh->GetEntity()->GetPhysics())
+			pSkip = pVehPhys;
+	}
+
+	BuildLocalAIPath(startPos, goalPos, myTeam, roadSpeed, isVehicle, pSkip, outPath);
+}
+
+Vec3 CPlayer::SteerAI(const Vec3& desiredDir, float preferSign, float probeDist, bool& outBlocked, Vec3& outWallNormal)
+{
+	IPhysicalEntity* pSkip = GetEntity()->GetPhysics();
+	Vec3 startPos = GetEntity()->GetWorldPos();
+	float halfWidth = 0.45f;
+	float maxUpSlope = GetAIMaxUpSlope();
+	float maxDropSlope = 0.95f;
+	if (IVehicle* pVeh = GetLinkedVehicle())
+	{
+		startPos = pVeh->GetEntity()->GetWorldPos();
+		if (IPhysicalEntity* pVehPhys = pVeh->GetEntity()->GetPhysics())
+			pSkip = pVehPhys;
+		halfWidth = 1.5f;
+		maxUpSlope = min(maxUpSlope, 0.40f);
+		maxDropSlope = 0.55f;
+	}
+	return SteerAroundObstaclesAndSlopes(
+		startPos, desiredDir, probeDist, halfWidth, maxUpSlope, maxDropSlope,
+		preferSign, pSkip, &outBlocked, &outWallNormal);
+}
+
+Vec3 CPlayer::FindAIEscapeDir(const Vec3& preferredDir, float preferSign)
+{
+	IPhysicalEntity* pSkip = GetEntity()->GetPhysics();
+	Vec3 startPos = GetEntity()->GetWorldPos();
+	if (IVehicle* pVeh = GetLinkedVehicle())
+	{
+		startPos = pVeh->GetEntity()->GetWorldPos();
+		if (IPhysicalEntity* pVehPhys = pVeh->GetEntity()->GetPhysics())
+			pSkip = pVehPhys;
+	}
+	return FindClearestEscapeDir(
+		startPos, preferredDir, GetAIMaxUpSlope(), 0.95f, preferSign, pSkip);
+}
+
+void CPlayer::SetAIAllowVehicles(bool allow)
+{
+	m_aiAllowVehicles = allow;
+	if (!allow)
+	{
+		m_aiDriving = false;
+		m_aiDriveSpeed = 0.0f;
+		m_aiDriveWantExit = true;
+	}
+}
+
+bool CPlayer::EnterAIVehicle(EntityId vehicleId, bool driverOnly)
+{
+	if (!gEnv->bServer || !m_aiAllowVehicles || GetHealth() <= 0 || m_stats.isRagDoll || GetLinkedVehicle())
+		return false;
+
+	IVehicleSystem* pVehSys = (g_pGame && g_pGame->GetIGameFramework()) ? g_pGame->GetIGameFramework()->GetIVehicleSystem() : nullptr;
+	IVehicle* pVehicle = pVehSys ? pVehSys->GetVehicle(vehicleId) : nullptr;
+	if (!pVehicle || pVehicle->IsDestroyed() || pVehicle->IsFlipped())
+		return false;
+
+	IVehicleMovement* pMove = pVehicle->GetMovement();
+	if (!pMove)
+		return false;
+
+	const IVehicleMovement::EVehicleMovementType moveType = pMove->GetMovementType();
+	if (moveType != IVehicleMovement::eVMT_Land && moveType != IVehicleMovement::eVMT_Amphibious)
+		return false;
+
+	// Never enter a vehicle locked to another owner (e.g. PowerStruggle bought/locked vehicle)
+	const EntityId ownerId = pVehicle->GetOwnerId();
+	if (ownerId != 0 && ownerId != GetEntityId())
+		return false;
+
+	// Never enter a vehicle that belongs to another team
+	if (CGameRules* pGR = g_pGame->GetGameRules())
+	{
+		const int myTeam = pGR->GetTeam(GetEntityId());
+		const int vehTeam = pGR->GetTeam(vehicleId);
+		if (vehTeam != 0 && vehTeam != myTeam)
+			return false;
+	}
+
+	const unsigned int seatCount = pVehicle->GetSeatCount();
+	IVehicleSeat* pTargetSeat = nullptr;
+
+	// Prefer an unlocked, unoccupied driver seat first
+	for (unsigned int i = 1; i <= seatCount; ++i)
+	{
+		IVehicleSeat* pSeat = pVehicle->GetSeatById(TVehicleSeatId(i));
+		if (pSeat && pSeat->IsDriver() && !pSeat->IsLocked() && pSeat->GetPassenger() == 0)
+		{
+			pTargetSeat = pSeat;
+			break;
+		}
+	}
+
+	// Optionally fall back to an open passenger/gunner seat when joining a friendly driver
+	if (!pTargetSeat && !driverOnly)
+	{
+		for (unsigned int i = 1; i <= seatCount; ++i)
+		{
+			IVehicleSeat* pSeat = pVehicle->GetSeatById(TVehicleSeatId(i));
+			if (pSeat && !pSeat->IsDriver() && !pSeat->IsLocked() && pSeat->GetPassenger() == 0)
+			{
+				pTargetSeat = pSeat;
+				break;
+			}
+		}
+	}
+
+	if (!pTargetSeat)
+		return false;
+
+	m_aiDriveWantExit = false;
+	m_aiDriving = false;
+	m_aiDriveSpeed = 0.0f;
+	const bool entered = pTargetSeat->Enter(GetEntityId(), false);
+	if (entered && pTargetSeat->IsDriver() && !pMove->IsPowered())
+	{
+		pMove->StartEngine(GetEntityId());
+	}
+	return entered;
+}
+
+bool CPlayer::ExitAIVehicle(bool force)
+{
+	m_aiDriving = false;
+	m_aiDriveSpeed = 0.0f;
+	m_aiDriveWantExit = false;
+
+	IVehicle* pVehicle = GetLinkedVehicle();
+	if (!pVehicle)
+		return false;
+
+	IVehicleSeat* pSeat = pVehicle->GetSeatForPassenger(GetEntityId());
+	if (!pSeat)
+		return false;
+
+	const bool wasDriver = pSeat->IsDriver();
+	if (wasDriver)
+		ReleaseAIVehicleControl(pVehicle, GetEntityId());
+
+	bool exited = pSeat->Exit(false, force);
+	if (!exited && !force)
+		exited = pSeat->Exit(false, true);
+
+	if (exited && wasDriver)
+		ReleaseAIVehicleControl(pVehicle, GetEntityId());
+
+	return exited;
+}
+
+void CPlayer::SetAIDriveControl(const Vec3& targetPos, float desiredSpeed, bool wantExit)
+{
+	m_aiDriveTarget = targetPos;
+	m_aiDriveSpeed = desiredSpeed;
+	m_aiDriveWantExit = wantExit;
+	m_aiDriving = !wantExit;
+}
+
+bool CPlayer::GetAIVehicleInfo(EntityId vehicleId, bool& outIsLand, bool& outIsDestroyed, bool& outIsFlipped, bool& outIsLocked, int& outTeamId, EntityId& outDriverId, bool& outHasFreeDriverSeat, bool& outHasFreePassengerSeat, float& outSpeed) const
+{
+	IVehicleSystem* pVehSys = (g_pGame && g_pGame->GetIGameFramework()) ? g_pGame->GetIGameFramework()->GetIVehicleSystem() : nullptr;
+	IVehicle* pVehicle = pVehSys ? pVehSys->GetVehicle(vehicleId) : nullptr;
+	if (!pVehicle)
+		return false;
+
+	IVehicleMovement* pMove = pVehicle->GetMovement();
+	outIsLand = pMove && (pMove->GetMovementType() == IVehicleMovement::eVMT_Land || pMove->GetMovementType() == IVehicleMovement::eVMT_Amphibious);
+	outIsDestroyed = pVehicle->IsDestroyed();
+	outIsFlipped = pVehicle->IsFlipped();
+	const EntityId ownerId = pVehicle->GetOwnerId();
+	outIsLocked = (ownerId != 0 && ownerId != GetEntityId());
+	outTeamId = 0;
+	if (CGameRules* pGR = g_pGame->GetGameRules())
+		outTeamId = pGR->GetTeam(vehicleId);
+	outSpeed = pVehicle->GetStatus().speed;
+	outDriverId = 0;
+	outHasFreeDriverSeat = false;
+	outHasFreePassengerSeat = false;
+
+	if (IActor* pDriver = pVehicle->GetDriver())
+		outDriverId = pDriver->GetEntityId();
+
+	const unsigned int seatCount = pVehicle->GetSeatCount();
+	for (unsigned int i = 1; i <= seatCount; ++i)
+	{
+		IVehicleSeat* pSeat = pVehicle->GetSeatById(TVehicleSeatId(i));
+		if (!pSeat || pSeat->IsLocked() || pSeat->GetPassenger() != 0)
+			continue;
+		if (pSeat->IsDriver())
+			outHasFreeDriverSeat = true;
+		else
+			outHasFreePassengerSeat = true;
+	}
+
+	return true;
+}
+
+Vec3 CPlayer::ApplyAITurretAvoidance(const Vec3& moveDir, int myTeam)
+{
+	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
+	if (g_pGame && g_pGame->GetGameRules())
+		RefreshTurretHazards(g_pGame->GetGameRules(), nowTime);
+	return ApplyTurretAvoidance(GetEntity()->GetWorldPos(), moveDir, myTeam);
+}
+
+bool CPlayer::IsPointGuardedByEnemyTurret(const Vec3& pos, int myTeam)
+{
+	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
+	if (g_pGame && g_pGame->GetGameRules())
+		RefreshTurretHazards(g_pGame->GetGameRules(), nowTime);
+	return ::IsPointGuardedByEnemyTurret(pos, myTeam);
+}
+
+bool CPlayer::CheckAILineOfSight(const Vec3& targetPos, float maxDist, EntityId ignoreTargetId)
+{
+	const Vec3 eyePos = GetEntity()->GetWorldPos() + Vec3(0.0f, 0.0f, 1.5f);
+	const Vec3 rayDir = targetPos - eyePos;
+	const float rayLen = rayDir.GetLength();
+	if (rayLen > maxDist)
+		return false;
+	if (rayLen < 0.1f)
+		return true;
+
+	IPhysicalEntity* pSkip[2];
+	int nSkip = 0;
+	if (IPhysicalEntity* pMyPhys = GetEntity()->GetPhysics())
+		pSkip[nSkip++] = pMyPhys;
+	if (ignoreTargetId != 0)
+	{
+		if (IEntity* pOtherEnt = gEnv->pEntitySystem->GetEntity(ignoreTargetId))
+		{
+			if (IPhysicalEntity* pOtherPhys = pOtherEnt->GetPhysics())
+				pSkip[nSkip++] = pOtherPhys;
+		}
+	}
+
+	ray_hit hit;
+	const int hits = gEnv->pPhysicalWorld->RayWorldIntersection(
+		eyePos, rayDir,
+		ent_static | ent_terrain | ent_rigid | ent_sleeping_rigid,
+		rwi_stop_at_pierceable | rwi_colltype_any,
+		&hit, 1, pSkip, nSkip);
+
+	return (hits == 0 || hit.dist >= rayLen - 1.0f);
+}
+
+void CPlayer::UpdateServerAI(float frameTime)
+{
+	IItem* pCurItem = GetCurrentItem();
+	IWeapon* pWeapon = pCurItem ? pCurItem->GetIWeapon() : nullptr;
+
+	// Handle AI inside a vehicle (drive if allowed & driver seat, otherwise exit when disabled/destroyed/requested)
+	if (IVehicle* pLinkedVeh = GetLinkedVehicle())
+	{
+		if (m_aiFiring && pWeapon)
+			pWeapon->StopFire();
+		m_aiFiring = false;
+		m_bSprinting = false;
+		m_actions &= ~ACTION_SPRINT;
+
+		IVehicleSeat* pSeat = pLinkedVeh->GetSeatForPassenger(GetEntityId());
+		if (!m_aiAllowVehicles || GetHealth() <= 0 || m_stats.isRagDoll || m_stats.isFrozen.Value()
+			|| pLinkedVeh->IsDestroyed() || pLinkedVeh->IsFlipped() || m_aiDriveWantExit)
+		{
+			m_aiDriving = false;
+			m_aiDriveSpeed = 0.0f;
+			m_aiDriveWantExit = false;
+			const bool wasDriver = pSeat && pSeat->IsDriver();
+			if (wasDriver)
+				ReleaseAIVehicleControl(pLinkedVeh, GetEntityId());
+			if (pSeat)
+				pSeat->Exit(false, true);
+			if (wasDriver)
+				ReleaseAIVehicleControl(pLinkedVeh, GetEntityId());
+			return;
+		}
+
+		if (pSeat && pSeat->IsDriver() && m_aiDriving)
+		{
+			if (IVehicleMovement* pMove = pLinkedVeh->GetMovement())
+			{
+				if (!pMove->IsPowered())
+					pMove->StartEngine(GetEntityId());
+
+				CMovementRequest mr;
+				mr.SetMoveTarget(m_aiDriveTarget);
+				mr.SetDesiredSpeed(m_aiDriveSpeed);
+				pMove->RequestMovement(mr);
+			}
+		}
+		return;
+	}
+
+	if (GetHealth() <= 0 || m_stats.isRagDoll || m_stats.isFrozen.Value())
+	{
+		if (m_aiFiring && pWeapon)
+			pWeapon->StopFire();
+		m_aiFiring = false;
+		m_bSprinting = false;
+		m_actions &= ~ACTION_SPRINT;
+		return;
+	}
+
+	IEntityClass* pGruntClass = gEnv->pEntitySystem->GetClassRegistry()->FindClass("Grunt");
+	if (!pGruntClass || GetEntity()->GetClass() != pGruntClass || !m_pMovementController)
+		return;
+
+	// Ensure Grunt selects a weapon if one is in its inventory
+	if (!pCurItem)
+	{
+		if (IInventory* pInv = GetInventory())
+		{
+			if (pInv->GetCount() > 0)
+			{
+				SelectNextItem(1, false, nullptr);
+				pCurItem = GetCurrentItem();
+				pWeapon = pCurItem ? pCurItem->GetIWeapon() : nullptr;
+			}
+		}
+	}
+
+	if (!m_aiControlActive)
+	{
+		if (m_aiFiring && pWeapon)
+			pWeapon->StopFire();
+		m_aiFiring = false;
+		m_bSprinting = false;
+		m_actions &= ~ACTION_SPRINT;
+		return;
+	}
+
+	// Execute desired movement / look / aim / fire state pushed from Lua (BAI.lua)
+	CMovementRequest mr;
+	Vec3 localMove = m_baseQuat.GetInverted().GetNormalized() * m_aiMoveDir;
+	localMove.z = 0.0f;
+	if (localMove.len2() > 1.0f)
+		localMove.Normalize();
+
+	mr.AddDeltaMovement(localMove);
+	mr.SetAllowStrafing(true);
+	mr.SetStance(STANCE_STAND);
+	mr.SetPseudoSpeed(localMove.len2() > 0.01f ? 1.0f : 0.0f);
+	mr.SetLookTarget(m_aiLookPos);
+	mr.SetAimTarget(m_aiAimPos);
+	mr.SetBodyTarget(m_aiLookPos);
+	if (m_aiHasFireTarget)
+		mr.SetFireTarget(m_aiFirePos);
+	else
+		mr.ClearFireTarget();
+	if (m_aiWantJump)
+	{
+		mr.SetJump();
+		m_aiWantJump = false;
+	}
+
+	m_pMovementController->RequestMovement(mr);
+
+	m_bSprinting = m_aiWantSprint;
+	if (m_aiWantSprint)
+		m_actions |= ACTION_SPRINT;
+	else
+		m_actions &= ~ACTION_SPRINT;
+
+	// Weapon reload & trigger execution
+	bool shouldFire = false;
+	if (m_aiWantFire && pWeapon)
+	{
+		IFireMode* pFM = pWeapon->GetFireMode(pWeapon->GetCurrentFireMode());
+		if (pFM)
+		{
+			if (pFM->IsReloading())
+				shouldFire = false;
+			else if (pWeapon->GetAmmoCount(pFM->GetAmmoType()) == 0)
+			{
+				shouldFire = false;
+				pWeapon->Reload(false);
+			}
+			else
+				shouldFire = true;
+		}
+	}
+
+	if (shouldFire && !m_aiFiring)
+	{
+		if (pWeapon && pWeapon->CanFire())
+		{
+			pWeapon->StartFire();
+			m_aiFiring = true;
+		}
+	}
+	else if (!shouldFire && m_aiFiring)
+	{
+		if (pWeapon)
+			pWeapon->StopFire();
+		m_aiFiring = false;
+	}
+}
+
+void CPlayer::BuildAISerializedInput(SSerializedPlayerInput& input)
+{
+	input.stance = static_cast<uint8>(GetStance());
+	input.sprint = m_bSprinting || ((m_actions & ACTION_SPRINT) != 0);
+	input.leanl = (m_actions & ACTION_LEANLEFT) != 0;
+	input.leanr = (m_actions & ACTION_LEANRIGHT) != 0;
+
+	input.deltaMovement.zero();
+	input.lookDirection = m_baseQuat.GetColumn1();
+	input.bodyDirection = input.lookDirection;
+
+	if (m_pMovementController)
+	{
+		SMovementState moveState;
+		m_pMovementController->GetMovementState(moveState);
+
+		if (moveState.aimDirection.len2() > 0.001f)
+			input.lookDirection = moveState.aimDirection.GetNormalized();
+		else if (moveState.eyeDirection.len2() > 0.001f)
+			input.lookDirection = moveState.eyeDirection.GetNormalized();
+
+		if (moveState.bodyDirection.len2() > 0.001f)
+			input.bodyDirection = moveState.bodyDirection.GetNormalized();
+	}
+
+	if (IPhysicalEntity* pPhysEnt = GetEntity()->GetPhysics())
+	{
+		pe_status_living psl;
+		if (pPhysEnt->GetStatus(&psl))
+		{
+			const float maxSpeed = max(g_pGameCVars->mp_netSerializeMaxSpeed, 1.0f);
+			Vec3 relVel = psl.vel - psl.velGround;
+			relVel.z = 0.0f;
+			const float speed = relVel.GetLength();
+			if (speed > 0.05f)
+			{
+				const float normLen = min(speed / maxSpeed, 1.0f);
+				input.deltaMovement = (relVel / speed) * normLen;
+			}
+		}
+	}
+}
+
 bool CPlayer::NetSerialize(TSerialize ser, EEntityAspects aspect, uint8 profile, int flags)
 {
 	if (!CActor::NetSerialize(ser, aspect, profile, flags))
@@ -4989,6 +6610,11 @@ bool CPlayer::NetSerialize(TSerialize ser, EEntityAspects aspect, uint8 profile,
 	if (aspect == ASPECT_HEALTH)
 	{
 		ser.Value("health", m_health, 'hlth');
+		if (!IsPlayer() && g_pGameCVars->mp_ai >= 1)
+		{
+			ser.Value("aiHealth", m_health);
+			ser.Value("aiMaxHealth", m_maxHealth);
+		}
 		bool isFrozen = m_stats.isFrozen.Value();
 		ser.Value("frozen", isFrozen, 'bool');
 		ser.Value("frozenAmount", m_frozenAmount, 'frzn');
@@ -5027,12 +6653,16 @@ bool CPlayer::NetSerialize(TSerialize ser, EEntityAspects aspect, uint8 profile,
 	if (aspect == IPlayerInput::INPUT_ASPECT)
 	{
 		SSerializedPlayerInput serializedInput;
-		if (m_pPlayerInput && ser.IsWriting())
-			m_pPlayerInput->GetState(serializedInput);
+		if (ser.IsWriting())
+		{
+			if (m_pPlayerInput)
+				m_pPlayerInput->GetState(serializedInput);
+			else if (gEnv->bServer && gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars->mp_ai >= 1)
+				BuildAISerializedInput(serializedInput);
+		}
 
-		//CryMP: improved serialization accuracy for clients with CryMP mod
-		//Smoother weapon dir changes (Server enables it with mp_crymp 1, else default serialization)
-		if (g_pGameCVars->mp_crymp == 1)
+		//CryMP: improved serialization accuracy for clients with CryMP mod (AI sync is gated by mp_ai >= 1)
+		if (g_pGameCVars->mp_crymp >= 1)
 			serializedInput.Serialize_CryMP(ser);
 		else
 			serializedInput.Serialize_Default(ser);

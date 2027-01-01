@@ -99,6 +99,8 @@ void ServerConnector::ResetCVars()
 	SCVars *pGameCVars = g_pGame->GetCVars();
 
 	pGameCVars->mp_crymp = 0;
+	pGameCVars->mp_ai = 0;
+	pGameCVars->mp_aiMaxSteepAngle = 20.0f;
 	pGameCVars->mp_circleJump = 0.0f;
 	pGameCVars->mp_wallJump = 1.0f;
 	pGameCVars->mp_flyMode = 0;

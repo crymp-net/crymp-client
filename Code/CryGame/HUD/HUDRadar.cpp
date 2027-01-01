@@ -725,6 +725,20 @@ void CHUDRadar::UpdateRadarEntities(CActor* pClientActor, float& fRadius, Matrix
 	{
 		m_teamMates.clear();
 		m_pGameRules->GetTeamPlayers(clientTeam, m_teamMates);
+
+		// Include friendly AI Grunts so they appear on both the radar and minimap
+		if (g_pGameCVars->mp_ai >= 1 && clientTeam > 0 && m_pActorSystem)
+		{
+			IActorIteratorPtr it = m_pActorSystem->CreateActorIterator();
+			while (IActor* pActor = it->Next())
+			{
+				if (pActor && !pActor->IsPlayer() && pActor->GetHealth() > 0 &&
+					m_pGameRules->GetTeam(pActor->GetEntityId()) == clientTeam)
+				{
+					stl::push_back_unique(m_teamMates, pActor->GetEntityId());
+				}
+			}
+		}
 	}
 	//****************************************************************************
 
@@ -885,7 +899,7 @@ void CHUDRadar::UpdateRadarEntities(CActor* pClientActor, float& fRadius, Matrix
 					}
 				}
 
-				if ((unknownEnemyObject || pAIObject->IsHostile(pClientActor->GetEntity()->GetAI(), false)) && (checkDriver || AIOBJECT_VEHICLE != pAIObject->GetAIType()))
+				if (!mate && (unknownEnemyObject || pAIObject->IsHostile(pClientActor->GetEntity()->GetAI(), false)) && (checkDriver || AIOBJECT_VEHICLE != pAIObject->GetAIType()))
 				{
 					friendly = EEnemy;
 

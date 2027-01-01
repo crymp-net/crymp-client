@@ -44,7 +44,8 @@ void CShotValidator::AddShot(EntityId playerId, EntityId weaponId, uint16 seq, u
 	TShot shot(seq, weaponId, now, shotLife);
 
 	TChannelHits::iterator chit=m_pendinghits.find(channelId);
-	assert(chit!=m_pendinghits.end());
+	if (chit==m_pendinghits.end())
+		return;
 	THits &hits=chit->second;
 	THits::iterator hit=hits.find(shot);
 
@@ -128,7 +129,8 @@ bool CShotValidator::ProcessHit(const HitInfo &hitInfo)
 	}
 
 	TChannelHits::iterator chit=m_pendinghits.find(channelId);
-	assert(chit!=m_pendinghits.end());
+	if (chit==m_pendinghits.end())
+		return true;
 	THits &hits=chit->second;
 	hits.insert(THits::value_type(shot, THit(hitInfo, now)));
 
@@ -226,6 +228,7 @@ bool CShotValidator::CanHit(const HitInfo &hit) const
 	if (m_doingHit || (hit.shooterId==hit.targetId) || !hit.weaponId || !hit.shooterId
 		|| !m_pGameRules->GetActorByEntityId(hit.shooterId)
 		|| !m_pItemSystem->GetItem(hit.weaponId)
+		|| m_pGameRules->GetChannelId(hit.shooterId)==0
 		|| m_pGameFramework->GetClientActorId()==hit.shooterId)
 		return true;
 

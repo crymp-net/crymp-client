@@ -341,17 +341,36 @@ void CVehicleMovementBase::ProcessMovement(const float deltaTime)
 	if (!pPhysics->GetStatus(&m_PhysPos))
 		return;
 
-	if (IActor* pActor = m_pActorSystem->GetActor(m_actorId))
+	if (m_actorId != 0)
 	{
-		if (pActor->IsPlayer())
+		IActor* pActor = m_pActorSystem->GetActor(m_actorId);
+		if (!pActor)
+		{
+			m_movementAction.Clear();
+			m_movementAction.brake = true;
+			m_actorId = 0;
+		}
+		else if (pActor->IsPlayer())
 		{
 			m_movementAction.isAI = false;
 			ProcessActions(deltaTime);
 		}
 		else
 		{
-			m_movementAction.isAI = true;
-			ProcessAI(deltaTime);
+			// Ensure an exited, dead, or replaced AI actor never keeps driving an empty vehicle
+			IActor* pCurDriver = m_pVehicle ? m_pVehicle->GetDriver() : nullptr;
+			if (!pCurDriver || pCurDriver->GetEntityId() != m_actorId || pCurDriver->GetHealth() <= 0)
+			{
+				m_movementAction.Clear();
+				m_movementAction.brake = true;
+				m_movementAction.isAI = false;
+				m_actorId = 0;
+			}
+			else
+			{
+				m_movementAction.isAI = true;
+				ProcessAI(deltaTime);
+			}
 		}
 	}
 }
@@ -770,8 +789,9 @@ bool CVehicleMovementBase::StartEngine(EntityId driverId)
 void CVehicleMovementBase::StopEngine()
 {
 	//CryMP
-	//Block CryAction StopEngine request 
-	if (!m_isEngineDisabled && m_pVehicle->GetDriver() && !m_pVehicle->IsDestroyed())
+	//Block CryAction StopEngine request for players only (AI drivers must release engine & m_actorId cleanly on exit)
+	IActor* pCurDriver = m_pVehicle ? m_pVehicle->GetDriver() : nullptr;
+	if (!m_isEngineDisabled && pCurDriver && pCurDriver->IsPlayer() && !m_pVehicle->IsDestroyed())
 	{
 		return;
 	}

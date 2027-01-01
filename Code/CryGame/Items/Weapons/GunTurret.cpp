@@ -594,6 +594,9 @@ bool CGunTurret::IsTargetHostile(IActor* pTarget) const
 	int team = g_pGame->GetGameRules()->GetTeam(pTarget->GetEntityId());
 	bool sameTeam = (m_turretparams.team == 0) || (team == 0) || (m_turretparams.team == team);
 
+	if (gEnv->bMultiplayer && m_turretparams.team != 0 && team != 0)
+		return !sameTeam;
+
 	return !sameSpecies || !sameTeam;
 
 	/*	IVehicle *pVehicle=g_pGame->GetIGameFramework()->GetIVehicleSystem()->GetVehicle(pTarget->GetId());

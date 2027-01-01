@@ -22,6 +22,7 @@ History:
 #include "CryCommon/CryAction/IGameFramework.h"
 #include "CryCommon/CryAction/IUIDraw.h"
 #include "CryGame/Game.h"
+#include "CryGame/GameCVars.h"
 #include "CryGame/GameRules.h"
 #include "GameFlashAnimation.h"
 #include "HUDCommon.h"
@@ -57,7 +58,7 @@ void CHUDScore::ScoreEntry::UpdateLiveStats()
 		//update rank
 		m_currentRank = 0;
 		CGameRules* pGameRules = g_pGame->GetGameRules();
-		if (!m_spectating && pGameRules)
+		if (!m_spectating && pGameRules && pActor->IsPlayer())
 		{
 			const TSynchedKey RANK_KEY(202);
 			pGameRules->GetSynchedEntityValue(m_entityId, RANK_KEY, m_currentRank);
@@ -247,8 +248,8 @@ void CHUDScore::Render()
 	IActorIteratorPtr actorIt = g_pGame->GetIGameFramework()->GetIActorSystem()->CreateActorIterator();
 	while (IActor* pActor = actorIt->Next())
 	{
-		//CryMP: For MisterSD :s
-		if (!pActor->IsPlayer())
+		//CryMP: Include AI Grunts on the scoreboard when mp_ai >= 1
+		if (!pActor->IsPlayer() && g_pGameCVars->mp_ai < 1)
 			continue;
 
 		const EntityId playerId = pActor->GetEntityId();
@@ -391,12 +392,21 @@ void CHUDScore::Render()
 			gEnv->pScriptSystem->ReleaseFunc(pfnGetPlayerRank);
 		}*/
 
-		const TSynchedKey RANK_KEY(202);
-		int currentRank = 1;
-		pGameRules->GetSynchedEntityValue(pPlayer->GetId(), RANK_KEY, currentRank);
-		currentRank = MAX(currentRank, 1);
+		IActor* pScoreActor = g_pGame->GetIGameFramework()->GetIActorSystem()->GetActor(player.m_entityId);
+		const bool isAI = pScoreActor && !pScoreActor->IsPlayer();
 		string strRank;
-		strRank.Format("@ui_short_rank_%d", currentRank);
+		if (isAI)
+		{
+			strRank = "AI";
+		}
+		else
+		{
+			const TSynchedKey RANK_KEY(202);
+			int currentRank = 1;
+			pGameRules->GetSynchedEntityValue(pPlayer->GetId(), RANK_KEY, currentRank);
+			currentRank = MAX(currentRank, 1);
+			strRank.Format("@ui_short_rank_%d", currentRank);
+		}
 
 		const char* playerName = pPlayer->GetName();
 		std::wstring name = StringTools::ToWide(playerName ? playerName : "(null)");

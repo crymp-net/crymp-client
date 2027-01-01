@@ -319,6 +319,7 @@ public:
 	virtual void SetTeam(int teamId, EntityId entityId);
 	virtual int GetTeam(EntityId entityId) const;
 	virtual int GetChannelTeam(int channelId) const;
+	void SyncAITeamSpecies(EntityId entityId, int teamId);
 
 	//------------------------------------------------------------------------
 	// objectives

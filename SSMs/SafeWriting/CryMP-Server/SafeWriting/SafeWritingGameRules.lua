@@ -915,8 +915,17 @@ if not SafeWritingGameRules.UpdatePings then
 
 	SafeWritingGameRules.Server.OnHit = function(self, hit)
 		local target = hit.target;
+		local shooter = hit.shooter;
+		if (shooter and target and shooter.class == "Grunt" and target.class == "Grunt" and shooter.id ~= target.id) then
+			local team1 = self.game:GetTeam(shooter.id);
+			local team2 = self.game:GetTeam(target.id);
+			local sameSquadFFA = (g_gameRules.class == "InstantAction" and BAI and BAI.AreSquadMates and BAI:AreSquadMates(shooter.id, target.id));
+			if (sameSquadFFA or (team1 == team2 and team1 ~= 0)) then
+				hit.damage = 0;
+				return;
+			end
+		end
 		if g_gameRules.class == "PowerStruggle" then
-			local shooter = hit.shooter;
 			if (shooter and target and shooter.actor and shooter.actor:IsPlayer()) then
 				local team1 = self.game:GetTeam(shooter.id);
 				local team2 = self.game:GetTeam(target.id);
@@ -961,7 +970,7 @@ if not SafeWritingGameRules.UpdatePings then
 			end
 			hit.damage = math.floor(0.5 +
 										self:CalcDamage(material_type, hit.damage,
-					self:GetDamageTable(hit.shooter, hit.target), hit.assistance));
+					self:GetDamageTable(hit.shooter, hit.target) or self.DamagePlayerToPlayer, hit.assistance));
 		end
 		if (self.game:IsFrozen(target.id)) then
 			if ((not target.CanShatter) or (tonumber(target:CanShatter()) ~= 0)) then
@@ -984,7 +993,7 @@ if not SafeWritingGameRules.UpdatePings then
 		if ((not dead) and target.Server and target.Server.OnHit) then
 			if (headshot) then
 				if (target.actor and target.actor:LooseHelmet(hit.dir, hit.pos, false)) then
-					if (not hit.weapon.weapon:IsZoomed()) then
+					if (not (hit.weapon and hit.weapon.weapon and hit.weapon.weapon:IsZoomed())) then
 						local health = target.actor:GetHealth();
 						if (health > 2) then
 							target.actor:SetHealth(health - 1);
@@ -999,9 +1008,15 @@ if not SafeWritingGameRules.UpdatePings then
 				target.actor:SetHealth(0);
 				target:HealthChanged();
 				self:ProcessDeath(hit);
+				if (target.class == "Grunt") then
+					MakePluginEvent("OnAIKill", hit);
+				end
 			elseif (target.Server.OnHit(target, hit)) then
 				if (target.actor and self.ProcessDeath) then
 					self:ProcessDeath(hit);
+				end
+				if (target.class == "Grunt") then
+					MakePluginEvent("OnAIKill", hit);
 				end
 				deadly = true;
 			end
@@ -1010,6 +1025,52 @@ if not SafeWritingGameRules.UpdatePings then
 				self:LogHit(hit, debugHits > 1, deadly);
 			end
 		end
+	end
+
+	SafeWritingGameRules.GetDamageTable = function(self, shooter, target)
+		return self.DamagePlayerToPlayer;
+	end
+
+	SafeWritingGameRules.GetDamageAbsorption = function(self, player, hit)
+		if (hit.damage == 0.0 or hit.type == "punish") then
+			return 0;
+		end
+
+		local nanoSuitMode = player.actor:GetNanoSuitMode();
+
+		if (nanoSuitMode == 3) then -- armor mode
+			local currentSuitEnergy = player.actor:GetNanoSuitEnergy();
+
+                        local coefficient = nil
+                        local funcs = SafeWriting.FuncContainer:GetFuncs("GetArmorCoefficient")
+                        if funcs then
+                                for i, v in pairs(funcs) do
+                                        local coef = PluginSafeCall(v, player, hit)
+                                        if coef then
+                                                coefficient = coef
+                                                break
+                                        end
+                                end
+                        end
+
+			coefficient = coefficient or 1
+
+			local suitEnergyLeft = currentSuitEnergy - (hit.damage * 1.5 * coefficient);
+			local absorption = 0.0;
+			if (suitEnergyLeft < 0.0) then
+				player.actor:SetNanoSuitEnergy(0);
+				absorption = 1 + suitEnergyLeft / (hit.damage * 1.5 * coefficient);
+			else
+				player.actor:SetNanoSuitEnergy(suitEnergyLeft);
+				absorption = 1;
+			end
+
+			absorption = math.max(0, absorption);
+
+			return absorption;
+		end
+
+		return 0;
 	end
 
 	SafeWritingGameRules.ProcessActorDamage = function(self, hit)
@@ -1039,6 +1100,9 @@ if not SafeWritingGameRules.UpdatePings then
 		health = math.floor(health - dmg);
 		if dmg ~= 0 then
 			target.actor:SetHealth(health);
+		end
+		if health <= 0 then
+			target.lastCombat = nil
 		end
 		return (health <= 0);
 	end
@@ -1679,7 +1743,7 @@ if not SafeWritingGameRules.UpdatePings then
 					srcname = source:GetName();
 				end
 				local logMsg = mMsg;
-				if ClearString then
+				if ClearString and SafeWriting.Settings.ClearStrings then
 					logMsg = ClearString(logMsg);
 				end
 				if (tgtname == "ALL") then

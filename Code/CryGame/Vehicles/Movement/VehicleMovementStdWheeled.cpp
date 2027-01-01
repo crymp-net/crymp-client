@@ -455,6 +455,14 @@ bool CVehicleMovementStdWheeled::StartEngine(EntityId driverId)
 //------------------------------------------------------------------------
 void CVehicleMovementStdWheeled::StopEngine()
 {
+	{
+		std::lock_guard lock(m_lock);
+		m_aiRequest.ClearLookTarget();
+		m_aiRequest.ClearMoveTarget();
+		m_aiRequest.ClearDesiredSpeed();
+		m_aiRequest.ClearForcedNavigation();
+	}
+
 	CVehicleMovementBase::StopEngine();
 	m_movementAction.Clear(true);
 
