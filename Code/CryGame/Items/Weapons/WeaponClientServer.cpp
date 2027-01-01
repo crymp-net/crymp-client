@@ -174,7 +174,7 @@ void CWeapon::RequestShoot(IEntityClass* pAmmoType, const Vec3 &pos, const Vec3 
 				GetGameObject()->InvokeRMI(CWeapon::SvRequestShoot(), SvRequestShootParams(pos, dir, hit, predictionHandle, seq, seqr), eRMI_ToServer);
 		}
 	}
-	else if (g_pGameCVars->mp_crymp >= 2 && IsServer() && (!pOwner || !pOwner->IsClient()))
+	else if (g_pGameCVars->mp_ai >= 1 && IsServer() && (!pOwner || !pOwner->IsClient()))
 	{
 		if (IsServerSpawn(pAmmoType) || forceExtended)
 		{
@@ -211,7 +211,7 @@ void CWeapon::RequestMeleeAttack(bool weaponMelee, const Vec3 &pos, const Vec3 &
 			GetGameObject()->InvokeRMI(CWeapon::SvRequestMeleeAttack(), RequestMeleeAttackParams(weaponMelee, pos, dir, seq), eRMI_ToServer);
 		}
 	}
-	else if (g_pGameCVars->mp_crymp >= 2 && IsServer() && (!pOwner || !pOwner->IsClient()))
+	else if (g_pGameCVars->mp_ai >= 1 && IsServer() && (!pOwner || !pOwner->IsClient()))
 	{
 		GetGameObject()->InvokeRMI(CWeapon::ClMeleeAttack(), ClMeleeAttackParams(weaponMelee, pos, dir), eRMI_ToRemoteClients);
 	}
@@ -233,7 +233,7 @@ void CWeapon::RequestStartFire()
 			GetGameObject()->InvokeRMI(CWeapon::SvRequestStartFire(), EmptyParams(), eRMI_ToServer);
 		}
 	}
-	else if (g_pGameCVars->mp_crymp >= 2 && IsServer() && (!pOwner || !pOwner->IsClient()))
+	else if (g_pGameCVars->mp_ai >= 1 && IsServer() && (!pOwner || !pOwner->IsClient()))
 	{
 		GetGameObject()->InvokeRMI(CWeapon::ClStartFire(), EmptyParams(), eRMI_ToRemoteClients);
 	}
@@ -254,7 +254,7 @@ void CWeapon::RequestStartMeleeAttack(bool weaponMelee)
 			GetGameObject()->InvokeRMI(CWeapon::SvRequestStartMeleeAttack(), RequestStartMeleeAttackParams(weaponMelee), eRMI_ToServer);
 		}
 	}
-	else if (g_pGameCVars->mp_crymp >= 2 && IsServer() && (!pOwner || !pOwner->IsClient()))
+	else if (g_pGameCVars->mp_ai >= 1 && IsServer() && (!pOwner || !pOwner->IsClient()))
 	{
 		GetGameObject()->InvokeRMI(CWeapon::ClStartMeleeAttack(), RequestStartMeleeAttackParams(weaponMelee), eRMI_ToRemoteClients);
 		NetStartMeleeAttack(weaponMelee);
@@ -297,7 +297,7 @@ void CWeapon::RequestStopFire()
 		}
 	}
 
-	else if (g_pGameCVars->mp_crymp >= 2 && IsServer() && (!pOwner || !pOwner->IsClient()))
+	else if (g_pGameCVars->mp_ai >= 1 && IsServer() && (!pOwner || !pOwner->IsClient()))
 		GetGameObject()->InvokeRMI(CWeapon::ClStopFire(), EmptyParams(), eRMI_ToRemoteClients);
 	else if (!IsClient() && IsServer())
 		GetGameObject()->InvokeRMI(CWeapon::ClStopFire(), EmptyParams(), eRMI_ToAllClients);
@@ -314,7 +314,7 @@ void CWeapon::RequestReload()
 			GetGameObject()->InvokeRMI(SvRequestReload(), EmptyParams(), eRMI_ToServer);
 		}
 	}
-	else if (g_pGameCVars->mp_crymp >= 2 && IsServer() && (!pOwner || !pOwner->IsClient()))
+	else if (g_pGameCVars->mp_ai >= 1 && IsServer() && (!pOwner || !pOwner->IsClient()))
 		GetGameObject()->InvokeRMI(CWeapon::ClReload(), EmptyParams(), eRMI_ToRemoteClients);
 	else if (!IsClient() && IsServer())
 		GetGameObject()->InvokeRMI(CWeapon::ClReload(), EmptyParams(), eRMI_ToAllClients);
@@ -331,7 +331,7 @@ void CWeapon::RequestCancelReload()
 			GetGameObject()->InvokeRMI(SvRequestCancelReload(), EmptyParams(), eRMI_ToServer);
 		}
 	}
-	else if (g_pGameCVars->mp_crymp >= 2 && IsServer() && (!pOwner || !pOwner->IsClient()))
+	else if (g_pGameCVars->mp_ai >= 1 && IsServer() && (!pOwner || !pOwner->IsClient()))
 	{
 		GetGameObject()->InvokeRMI(CWeapon::ClCancelReload(), EmptyParams(), eRMI_ToRemoteClients);
 	}

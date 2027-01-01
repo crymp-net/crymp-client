@@ -834,7 +834,7 @@ void CGame::CheckReloadLevel()
 
 void CGame::EnsureAINavigationMesh(ILevel* pLevel)
 {
-	if (!gEnv->bServer || !gEnv->bMultiplayer || !gEnv->pAISystem || !pLevel || !g_pGameCVars || g_pGameCVars->mp_crymp < 2)
+	if (!gEnv->bServer || !gEnv->bMultiplayer || !gEnv->pAISystem || !pLevel || !g_pGameCVars || g_pGameCVars->mp_ai < 1)
 		return;
 
 	if (ICVar* pSvAI = gEnv->pConsole->GetCVar("sv_AISystem"))

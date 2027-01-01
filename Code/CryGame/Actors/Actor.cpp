@@ -1322,7 +1322,7 @@ void CActor::SetStance(EStance desiredStance)
 IEntity* CActor::LinkToVehicle(EntityId vehicleId)
 {
 	// Prevent AI actors from entering/linking to vehicles in multiplayer
-	if (vehicleId != 0 && gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+	if (vehicleId != 0 && gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_ai >= 1)
 		return nullptr;
 
 	// did this link actually change, or are we just re-linking?
@@ -2107,7 +2107,7 @@ void CActor::SetMaxHealth(int maxHealth)
 {
 	m_maxHealth = maxHealth;
 	SetHealth(maxHealth);
-	if (gEnv->bServer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_crymp >= 2 && GetGameObject())
+	if (gEnv->bServer && !IsPlayer() && g_pGameCVars && g_pGameCVars->mp_ai >= 1 && GetGameObject())
 		GetGameObject()->ChangedNetworkState(eEA_GameServerStatic);
 }
 
@@ -3591,7 +3591,7 @@ void CActor::SetMaterialRecursive(ICharacterInstance* charInst, bool undo, IMate
 void CActor::SerializeSpawnInfo(TSerialize ser)
 {
 	ser.Value("teamId", m_teamId, 'team');
-	if (g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+	if (g_pGameCVars && g_pGameCVars->mp_ai >= 1)
 	{
 		bool hasAIModel = false;
 		ser.Value("hasAIModel", hasAIModel, 'bool');
@@ -3630,7 +3630,7 @@ ISerializableInfoPtr CActor::GetSpawnInfo()
 		void SerializeWith(TSerialize ser)
 		{
 			ser.Value("teamId", teamId, 'team');
-			if (g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+			if (g_pGameCVars && g_pGameCVars->mp_ai >= 1)
 			{
 				ser.Value("hasAIModel", hasAIModel, 'bool');
 				if (hasAIModel)
@@ -3645,7 +3645,7 @@ ISerializableInfoPtr CActor::GetSpawnInfo()
 
 	CGameRules* pGameRules = g_pGame->GetGameRules();
 	p->teamId = pGameRules ? pGameRules->GetTeam(GetEntityId()) : 0;
-	p->hasAIModel = (g_pGameCVars && g_pGameCVars->mp_crymp >= 2 && GetGameObject() && !IsPlayer() && !m_fileModel.empty());
+	p->hasAIModel = (g_pGameCVars && g_pGameCVars->mp_ai >= 1 && GetGameObject() && !IsPlayer() && !m_fileModel.empty());
 	if (p->hasAIModel)
 		p->fileModel = m_fileModel.c_str();
 	return p;
@@ -4649,7 +4649,7 @@ void CActor::CacheFileModels()
 		const char* model = nullptr;
 		properties->GetValue("fileModel", model);
 
-		if (gEnv->bServer || m_fileModel.empty() || !g_pGameCVars || g_pGameCVars->mp_crymp < 2)
+		if (gEnv->bServer || m_fileModel.empty() || !g_pGameCVars || g_pGameCVars->mp_ai < 1)
 			m_fileModel = StringTools::SafeView(model);
 
 		// Handle model variations

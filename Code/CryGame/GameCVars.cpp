@@ -604,7 +604,8 @@ void SCVars::InitCVars(IConsole* pConsole)
 	const int OPTIONAL_SYNC = 0;	
 
 
-	pConsole->Register("mp_crymp", &mp_crymp, 2, OPTIONAL_SYNC, "Enable CryMP extensions (1 = high precision look direction serialization, >= 2 = also enable AI synchronization)");
+	pConsole->Register("mp_crymp", &mp_crymp, 0, OPTIONAL_SYNC, "Enable high precision look direction serialization");
+	pConsole->Register("mp_ai", &mp_ai, gEnv->bServer ? 1 : 0, OPTIONAL_SYNC, "Enable CryMP multiplayer AI bots (0 = disabled, >= 1 = enabled)");
 	pConsole->Register("mp_circleJump", &mp_circleJump, 0.0f, OPTIONAL_SYNC, "Enable circle jumping as in 5767");
 	pConsole->Register("mp_wallJump", &mp_wallJump, 1.0f, OPTIONAL_SYNC, "WallJump multiplier");
 	pConsole->Register("mp_flyMode", &mp_flyMode, 0, OPTIONAL_SYNC, "Enable FlyMode", OnChangeFlyMode);
@@ -1174,6 +1175,7 @@ void SCVars::ReleaseCVars()
 	pConsole->UnregisterVariable("hud_teamUSHover", true);
 	pConsole->UnregisterVariable("hud_teamNKHover", true);
 	pConsole->UnregisterVariable("mp_crymp", true);
+	pConsole->UnregisterVariable("mp_ai", true);
 	pConsole->UnregisterVariable("mp_circleJump", true);
 	pConsole->UnregisterVariable("mp_wallJump", true);
 	pConsole->UnregisterVariable("mp_strafeJump", true);

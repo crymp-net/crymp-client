@@ -727,7 +727,7 @@ void CHUDRadar::UpdateRadarEntities(CActor* pClientActor, float& fRadius, Matrix
 		m_pGameRules->GetTeamPlayers(clientTeam, m_teamMates);
 
 		// Include friendly AI Grunts so they appear on both the radar and minimap
-		if (g_pGameCVars->mp_crymp >= 2 && clientTeam > 0 && m_pActorSystem)
+		if (g_pGameCVars->mp_ai >= 1 && clientTeam > 0 && m_pActorSystem)
 		{
 			IActorIteratorPtr it = m_pActorSystem->CreateActorIterator();
 			while (IActor* pActor = it->Next())

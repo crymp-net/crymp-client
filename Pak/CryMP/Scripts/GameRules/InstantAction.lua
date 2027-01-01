@@ -1232,8 +1232,8 @@ function InstantAction:ProcessScores(hit)
 		h=1;
 	end
 	
-	local targetIsScorer = target.actor and (target.actor:IsPlayer() or (target.class == "Grunt" and (tonumber(System.GetCVar("mp_crymp")) or 0) >= 2));
-	local shooterIsScorer = shooter and shooter.actor and (shooter.actor:IsPlayer() or (shooter.class == "Grunt" and (tonumber(System.GetCVar("mp_crymp")) or 0) >= 2));
+	local targetIsScorer = target.actor and (target.actor:IsPlayer() or (target.class == "Grunt" and (tonumber(System.GetCVar("mp_ai")) or 0) >= 1));
+	local shooterIsScorer = shooter and shooter.actor and (shooter.actor:IsPlayer() or (shooter.class == "Grunt" and (tonumber(System.GetCVar("mp_ai")) or 0) >= 1));
 
 	if (targetIsScorer) then
 		self:Award(target, 1, 0, 0);

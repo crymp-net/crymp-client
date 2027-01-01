@@ -802,7 +802,11 @@ AddChatCommand("ai",function(self,player,msg,team)
 	end
 	local dir = player:GetDirectionVector(1);
 	local teamId = tonumber(team);
-	local grunt = SafeWriting:SpawnAIBot(teamId, pos, dir);
+	if (not BAI or not BAI.SpawnBot) then
+		Chat:SendToTarget(nil, player, "BAI plugin is not loaded");
+		return;
+	end
+	local grunt = BAI:SpawnBot(teamId, pos, dir);
 	if (not grunt) then
 		Chat:SendToTarget(nil, player, "Failed to spawn Grunt");
 		return;

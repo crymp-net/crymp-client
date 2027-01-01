@@ -747,7 +747,7 @@ bool CHUDTagNames::NeedsHealthBar(IActor* iActor) {
 		return false;
 	}
 
-	if (!pActor->IsPlayer() && g_pGameCVars->mp_crymp >= 2) {
+	if (!pActor->IsPlayer() && g_pGameCVars->mp_ai >= 1) {
 		return pActor->GetHealth() > 0 && pActor->GetMaxHealth() > 0;
 	}
 

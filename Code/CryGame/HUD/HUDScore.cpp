@@ -248,8 +248,8 @@ void CHUDScore::Render()
 	IActorIteratorPtr actorIt = g_pGame->GetIGameFramework()->GetIActorSystem()->CreateActorIterator();
 	while (IActor* pActor = actorIt->Next())
 	{
-		//CryMP: Include AI Grunts on the scoreboard when mp_crymp >= 2
-		if (!pActor->IsPlayer() && g_pGameCVars->mp_crymp < 2)
+		//CryMP: Include AI Grunts on the scoreboard when mp_ai >= 1
+		if (!pActor->IsPlayer() && g_pGameCVars->mp_ai < 1)
 			continue;
 
 		const EntityId playerId = pActor->GetEntityId();

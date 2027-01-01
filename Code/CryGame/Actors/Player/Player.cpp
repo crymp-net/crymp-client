@@ -195,20 +195,15 @@ CPlayer::CPlayer()
 	m_lastAIActions = 0;
 	m_lastAIMove.zero();
 	m_lastAILook.Set(0, 1, 0);
-	m_aiTargetId = 0;
-	m_aiObjectiveId = 0;
-	m_aiLastPos.zero();
-	m_aiScanTimer = 0.0f;
-	m_aiObjTimer = 0.0f;
-	m_aiFireTimer = 0.0f;
-	m_aiStrafeTimer = 0.0f;
-	m_aiStuckTimer = 0.0f;
-	m_aiPathTimer = 0.0f;
-	m_aiPathGoal.zero();
-	m_aiPathIdx = 0;
-	m_aiEscapeDir.zero();
-	m_aiEscapeTimer = 0.0f;
-	m_aiStrafeSign = 1.0f;
+	m_aiMoveDir.zero();
+	m_aiLookPos.zero();
+	m_aiAimPos.zero();
+	m_aiFirePos.zero();
+	m_aiHasFireTarget = false;
+	m_aiWantFire = false;
+	m_aiWantSprint = false;
+	m_aiWantJump = false;
+	m_aiControlActive = false;
 	m_aiFiring = false;
 }
 
@@ -1011,7 +1006,7 @@ void CPlayer::Update(SEntityUpdateContext& ctx, int updateSlot)
 		{
 			m_pPlayerInput = std::make_unique<CNetPlayerInput>(this);
 		}
-		else if (gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars->mp_crymp >= 2)
+		else if (gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars->mp_ai >= 1)
 		{
 			if (!gEnv->bServer)
 			{
@@ -5405,271 +5400,6 @@ namespace
 		return FindClearestEscapeDir(fromPos, bias, maxUpSlope, maxDropSlope, preferSign, pSkip);
 	}
 
-	// =========================================================================
-	// 3-man AI squad coordination (Capture / Offensive + follow nearby friendly player)
-	// =========================================================================
-	static const size_t kMaxAISquadSize = 3;
-
-	enum ESquadRole
-	{
-		eSR_Capture = 0,
-		eSR_Offensive = 1
-	};
-
-	struct SAISquad
-	{
-		int id;
-		int teamId;
-		EntityId leaderId;
-		std::vector<EntityId> members;
-		ESquadRole role;
-		EntityId objectiveId;
-		EntityId followPlayerId;
-		Vec3 followGoalPos;
-		bool hasFollowGoal;
-		float followExpireTime;
-		float followCooldownUntil;
-		float roleExpireTime;
-		int orderEpoch;
-	};
-
-	std::vector<SAISquad> g_aiSquads;
-	std::string g_squadCacheLevel;
-	int g_nextSquadId = 1;
-
-	void RefreshSquadLevelCheck()
-	{
-		if (!gEnv->pGame || !gEnv->pGame->GetIGameFramework())
-			return;
-		const char* levelName = gEnv->pGame->GetIGameFramework()->GetLevelName();
-		const std::string curLevel = levelName ? levelName : "";
-		if (curLevel != g_squadCacheLevel)
-		{
-			g_squadCacheLevel = curLevel;
-			g_aiSquads.clear();
-			g_nextSquadId = 1;
-		}
-	}
-
-	void PruneSquads(IGameFramework* pGameFramework, CGameRules* pGameRules)
-	{
-		IActorSystem* pActorSystem = pGameFramework ? pGameFramework->GetIActorSystem() : nullptr;
-		if (!pActorSystem || !pGameRules)
-			return;
-
-		for (size_t i = 0; i < g_aiSquads.size(); )
-		{
-			SAISquad& sq = g_aiSquads[i];
-			for (size_t m = 0; m < sq.members.size(); )
-			{
-				const EntityId mid = sq.members[m];
-				IActor* pAct = pActorSystem->GetActor(mid);
-				const bool valid = pAct && !pAct->IsPlayer() && pAct->GetHealth() > 0 &&
-					pGameRules->GetTeam(mid) == sq.teamId;
-				if (!valid)
-				{
-					sq.members.erase(sq.members.begin() + m);
-				}
-				else
-				{
-					++m;
-				}
-			}
-
-			if (sq.members.empty())
-			{
-				g_aiSquads.erase(g_aiSquads.begin() + i);
-				continue;
-			}
-
-			// Ensure leaderId is still a valid member
-			bool leaderValid = false;
-			for (EntityId mid : sq.members)
-			{
-				if (mid == sq.leaderId)
-				{
-					leaderValid = true;
-					break;
-				}
-			}
-			if (!leaderValid)
-				sq.leaderId = sq.members[0];
-
-			++i;
-		}
-	}
-
-	SAISquad* GetOrAssignSquad(EntityId myId, int myTeam, IGameFramework* pGameFramework, CGameRules* pGameRules)
-	{
-		if (myTeam <= 0)
-			return nullptr;
-
-		RefreshSquadLevelCheck();
-		PruneSquads(pGameFramework, pGameRules);
-
-		for (SAISquad& sq : g_aiSquads)
-		{
-			if (sq.teamId != myTeam)
-				continue;
-			for (EntityId mid : sq.members)
-			{
-				if (mid == myId)
-					return &sq;
-			}
-		}
-
-		// Join the smallest existing squad on this team with room (< 3)
-		SAISquad* pBest = nullptr;
-		for (SAISquad& sq : g_aiSquads)
-		{
-			if (sq.teamId != myTeam || sq.members.size() >= kMaxAISquadSize)
-				continue;
-			if (!pBest || sq.members.size() < pBest->members.size())
-				pBest = &sq;
-		}
-
-		if (pBest)
-		{
-			pBest->members.push_back(myId);
-			return pBest;
-		}
-
-		SAISquad newSq;
-		newSq.id = g_nextSquadId++;
-		newSq.teamId = myTeam;
-		newSq.leaderId = myId;
-		newSq.members.push_back(myId);
-		newSq.role = eSR_Capture;
-		newSq.objectiveId = 0;
-		newSq.followPlayerId = 0;
-		newSq.followGoalPos.zero();
-		newSq.hasFollowGoal = false;
-		newSq.followExpireTime = 0.0f;
-		newSq.followCooldownUntil = 0.0f;
-		newSq.roleExpireTime = 0.0f;
-		newSq.orderEpoch = 0;
-		g_aiSquads.push_back(newSq);
-		return &g_aiSquads.back();
-	}
-
-	int GetSquadMemberSlot(const SAISquad& sq, EntityId myId)
-	{
-		int slot = 0;
-		for (EntityId mid : sq.members)
-		{
-			if (mid == sq.leaderId)
-				continue;
-			++slot;
-			if (mid == myId)
-				return slot;
-		}
-		return 0;
-	}
-
-	void UpdateSquadOrders(SAISquad& sq, const Vec3& leaderPos, CGameRules* pGameRules, float now)
-	{
-		const int myTeam = sq.teamId;
-
-		// Re-evaluate immediately if timer expired or current target objective is missing/already captured
-		bool needNewOrder = (now >= sq.roleExpireTime);
-		if (!needNewOrder)
-		{
-			if (sq.objectiveId == 0 || !gEnv->pEntitySystem->GetEntity(sq.objectiveId) ||
-				pGameRules->GetTeam(sq.objectiveId) == myTeam)
-				needNewOrder = true;
-		}
-
-		if (!needNewOrder)
-			return;
-
-		CGameRules::TSpawnLocations groups;
-		pGameRules->GetSpawnGroups(groups);
-		IEntityClass* pFactoryClass = gEnv->pEntitySystem->GetClassRegistry()->FindClass("Factory");
-
-		bool hasUncapturedObj = false;
-		for (EntityId gid : groups)
-		{
-			if (!gEnv->pEntitySystem->GetEntity(gid))
-				continue;
-			if (pGameRules->GetTeam(gid) != myTeam)
-			{
-				hasUncapturedObj = true;
-				break;
-			}
-		}
-
-		// Balance Capture vs Offensive across friendly squads
-		int roleCounts[2] = { 0, 0 };
-		for (const SAISquad& other : g_aiSquads)
-		{
-			if (other.id == sq.id || other.teamId != myTeam)
-				continue;
-			roleCounts[other.role]++;
-		}
-
-		ESquadRole chosenRole = eSR_Offensive;
-		if (hasUncapturedObj)
-		{
-			const int prefStart = (sq.id + sq.orderEpoch) % 2;
-			int bestCount = 100000;
-			for (int i = 0; i < 2; ++i)
-			{
-				const int r = (prefStart + i) % 2;
-				if (roleCounts[r] < bestCount)
-				{
-					bestCount = roleCounts[r];
-					chosenRole = static_cast<ESquadRole>(r);
-				}
-			}
-		}
-
-		sq.role = chosenRole;
-		sq.orderEpoch++;
-		sq.objectiveId = 0;
-		sq.roleExpireTime = now + 22.0f + static_cast<float>((sq.id * 3) % 10);
-
-		// Pick best uncaptured/enemy objective (for Offensive, prefer enemy-owned objectives over neutral ones)
-		float bestScore = 1e30f;
-		EntityId bestObjId = 0;
-		for (EntityId gid : groups)
-		{
-			IEntity* pGroupEnt = gEnv->pEntitySystem->GetEntity(gid);
-			if (!pGroupEnt)
-				continue;
-
-			const int gTeam = pGameRules->GetTeam(gid);
-			if (gTeam == myTeam)
-				continue;
-
-			Vec3 d = pGroupEnt->GetWorldPos() - leaderPos;
-			d.z = 0.0f;
-			float score = d.GetLength();
-
-			if (pFactoryClass && pGroupEnt->GetClass() == pFactoryClass)
-				score -= 80.0f;
-
-			if (chosenRole == eSR_Offensive && gTeam != 0)
-				score -= 120.0f;
-
-			if (IsPointGuardedByEnemyTurret(pGroupEnt->GetWorldPos(), myTeam))
-				score += 120.0f;
-
-			for (const SAISquad& other : g_aiSquads)
-			{
-				if (other.id != sq.id && other.teamId == myTeam && other.objectiveId == gid)
-					score += 400.0f;
-			}
-
-			if (score < bestScore)
-			{
-				bestScore = score;
-				bestObjId = gid;
-			}
-		}
-
-		sq.objectiveId = bestObjId;
-	}
-
 	// Fast receding-horizon 2D A* pathfinder using live terrain slope + player-colliding wall checks + enemy turret avoidance
 	void BuildLocalAIPath(const Vec3& startPos, const Vec3& goalPos, int myTeam, IPhysicalEntity* pSkip, std::vector<Vec3>& outPath)
 	{
@@ -5853,6 +5583,100 @@ namespace
 	}
 }
 
+void CPlayer::SetAIControl(const Vec3& moveDir, const Vec3& lookPos, const Vec3& aimPos, const Vec3& firePos, bool hasFireTarget, bool wantFire, bool wantSprint, bool wantJump)
+{
+	m_aiMoveDir = moveDir;
+	m_aiLookPos = lookPos;
+	m_aiAimPos = aimPos;
+	m_aiFirePos = firePos;
+	m_aiHasFireTarget = hasFireTarget;
+	m_aiWantFire = wantFire;
+	m_aiWantSprint = wantSprint;
+	if (wantJump)
+		m_aiWantJump = true;
+	m_aiControlActive = true;
+}
+
+void CPlayer::ClearAIControl()
+{
+	m_aiMoveDir.zero();
+	m_aiHasFireTarget = false;
+	m_aiWantFire = false;
+	m_aiWantSprint = false;
+	m_aiWantJump = false;
+	m_aiControlActive = false;
+}
+
+void CPlayer::FindAIPath(const Vec3& goalPos, int myTeam, std::vector<Vec3>& outPath)
+{
+	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
+	if (g_pGame && g_pGame->GetGameRules())
+		RefreshTurretHazards(g_pGame->GetGameRules(), nowTime);
+	BuildLocalAIPath(GetEntity()->GetWorldPos(), goalPos, myTeam, GetEntity()->GetPhysics(), outPath);
+}
+
+Vec3 CPlayer::SteerAI(const Vec3& desiredDir, float preferSign, float probeDist, bool& outBlocked, Vec3& outWallNormal)
+{
+	return SteerAroundObstaclesAndSlopes(
+		GetEntity()->GetWorldPos(), desiredDir, probeDist, 0.45f, 0.52f, 0.95f,
+		preferSign, GetEntity()->GetPhysics(), &outBlocked, &outWallNormal);
+}
+
+Vec3 CPlayer::FindAIEscapeDir(const Vec3& preferredDir, float preferSign)
+{
+	return FindClearestEscapeDir(
+		GetEntity()->GetWorldPos(), preferredDir, 0.52f, 0.95f, preferSign, GetEntity()->GetPhysics());
+}
+
+Vec3 CPlayer::ApplyAITurretAvoidance(const Vec3& moveDir, int myTeam)
+{
+	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
+	if (g_pGame && g_pGame->GetGameRules())
+		RefreshTurretHazards(g_pGame->GetGameRules(), nowTime);
+	return ApplyTurretAvoidance(GetEntity()->GetWorldPos(), moveDir, myTeam);
+}
+
+bool CPlayer::IsPointGuardedByEnemyTurret(const Vec3& pos, int myTeam)
+{
+	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
+	if (g_pGame && g_pGame->GetGameRules())
+		RefreshTurretHazards(g_pGame->GetGameRules(), nowTime);
+	return ::IsPointGuardedByEnemyTurret(pos, myTeam);
+}
+
+bool CPlayer::CheckAILineOfSight(const Vec3& targetPos, float maxDist, EntityId ignoreTargetId)
+{
+	const Vec3 eyePos = GetEntity()->GetWorldPos() + Vec3(0.0f, 0.0f, 1.5f);
+	const Vec3 rayDir = targetPos - eyePos;
+	const float rayLen = rayDir.GetLength();
+	if (rayLen > maxDist)
+		return false;
+	if (rayLen < 0.1f)
+		return true;
+
+	IPhysicalEntity* pSkip[2];
+	int nSkip = 0;
+	if (IPhysicalEntity* pMyPhys = GetEntity()->GetPhysics())
+		pSkip[nSkip++] = pMyPhys;
+	if (ignoreTargetId != 0)
+	{
+		if (IEntity* pOtherEnt = gEnv->pEntitySystem->GetEntity(ignoreTargetId))
+		{
+			if (IPhysicalEntity* pOtherPhys = pOtherEnt->GetPhysics())
+				pSkip[nSkip++] = pOtherPhys;
+		}
+	}
+
+	ray_hit hit;
+	const int hits = gEnv->pPhysicalWorld->RayWorldIntersection(
+		eyePos, rayDir,
+		ent_static | ent_terrain | ent_rigid | ent_sleeping_rigid,
+		rwi_stop_at_pierceable | rwi_colltype_any,
+		&hit, 1, pSkip, nSkip);
+
+	return (hits == 0 || hit.dist >= rayLen - 1.0f);
+}
+
 void CPlayer::UpdateServerAI(float frameTime)
 {
 	IItem* pCurItem = GetCurrentItem();
@@ -5882,338 +5706,8 @@ void CPlayer::UpdateServerAI(float frameTime)
 	}
 
 	IEntityClass* pGruntClass = gEnv->pEntitySystem->GetClassRegistry()->FindClass("Grunt");
-	if (!pGruntClass || GetEntity()->GetClass() != pGruntClass)
+	if (!pGruntClass || GetEntity()->GetClass() != pGruntClass || !m_pMovementController)
 		return;
-
-	CGameRules* pGameRules = g_pGame ? g_pGame->GetGameRules() : nullptr;
-	if (!pGameRules || !m_pMovementController || !m_pGameFramework)
-		return;
-
-	const EntityId myId = GetEntityId();
-	const int myTeam = pGameRules->GetTeam(myId);
-	const bool teamGame = pGameRules->GetTeamCount() > 1;
-	const Vec3 myPos = GetEntity()->GetWorldPos();
-	const Vec3 eyePos = myPos + Vec3(0.0f, 0.0f, 1.5f);
-
-	auto isHostileActor = [&](CActor* pOther) -> bool
-	{
-		if (!pOther || pOther == this || pOther->GetHealth() <= 0)
-			return false;
-		if (pOther->GetEntity()->IsHidden())
-			return false;
-		if (pOther->GetSpectatorMode() != CActor::eASM_None)
-			return false;
-		if (CPlayer* pOtherPlayer = CPlayer::FromIActor(pOther))
-		{
-			if (CNanoSuit* pSuit = pOtherPlayer->GetNanoSuit())
-			{
-				if (pSuit->GetMode() == NANOMODE_CLOAK)
-					return false;
-			}
-		}
-
-		const int otherTeam = pGameRules->GetTeam(pOther->GetEntityId());
-		if (teamGame)
-		{
-			if (otherTeam == 0)
-				return false;
-			if (myTeam > 0 && otherTeam == myTeam)
-				return false;
-		}
-		else if (myTeam > 0 && otherTeam == myTeam)
-		{
-			return false;
-		}
-
-		return true;
-	};
-
-	m_aiScanTimer -= frameTime;
-	m_aiObjTimer -= frameTime;
-	m_aiStrafeTimer += frameTime;
-	m_aiFireTimer += frameTime;
-
-	if (m_aiStrafeTimer > 2.5f)
-	{
-		m_aiStrafeTimer = 0.0f;
-		m_aiStrafeSign = -m_aiStrafeSign;
-	}
-
-	const float maxSightRange = 85.0f;
-
-	// Validate current target
-	CActor* pTargetActor = m_aiTargetId ? static_cast<CActor*>(m_pGameFramework->GetIActorSystem()->GetActor(m_aiTargetId)) : nullptr;
-	if (!isHostileActor(pTargetActor))
-	{
-		m_aiTargetId = 0;
-		pTargetActor = nullptr;
-	}
-
-	bool hasLOS = false;
-	Vec3 nearestEnemyPos(0.0f, 0.0f, 0.0f);
-	float nearestEnemyDistSq = 1e30f;
-
-	auto checkLOS = [&](CActor* pOther, float maxDist) -> bool
-	{
-		const Vec3 otherPos = pOther->GetEntity()->GetWorldPos();
-		const Vec3 targetAim = otherPos + Vec3(0.0f, 0.0f, 1.2f);
-		const Vec3 rayDir = targetAim - eyePos;
-		const float rayLen = rayDir.GetLength();
-		if (rayLen > maxDist)
-			return false;
-		if (rayLen < 0.1f)
-			return true;
-
-		IPhysicalEntity* pSkip[2];
-		int nSkip = 0;
-		if (IPhysicalEntity* pMyPhys = GetEntity()->GetPhysics())
-			pSkip[nSkip++] = pMyPhys;
-		if (IPhysicalEntity* pOtherPhys = pOther->GetEntity()->GetPhysics())
-			pSkip[nSkip++] = pOtherPhys;
-
-		ray_hit hit;
-		const int hits = gEnv->pPhysicalWorld->RayWorldIntersection(
-			eyePos, rayDir,
-			ent_static | ent_terrain | ent_rigid | ent_sleeping_rigid,
-			rwi_stop_at_pierceable | rwi_colltype_any,
-			&hit, 1, pSkip, nSkip);
-
-		return (hits == 0 || hit.dist >= rayLen - 1.0f);
-	};
-
-	if (m_aiScanTimer <= 0.0f || !pTargetActor)
-	{
-		m_aiScanTimer = 0.25f;
-		m_aiTargetId = 0;
-		pTargetActor = nullptr;
-
-		float bestDistSq = maxSightRange * maxSightRange;
-		IActorIteratorPtr it = m_pGameFramework->GetIActorSystem()->CreateActorIterator();
-		while (IActor* pAct = it->Next())
-		{
-			CActor* pOther = static_cast<CActor*>(pAct);
-			if (!isHostileActor(pOther))
-				continue;
-
-			const Vec3 otherPos = pOther->GetEntity()->GetWorldPos();
-			const float distSq = (otherPos - myPos).len2();
-
-			if (distSq < nearestEnemyDistSq)
-			{
-				nearestEnemyDistSq = distSq;
-				nearestEnemyPos = otherPos;
-			}
-
-			if (distSq > maxSightRange * maxSightRange || distSq >= bestDistSq)
-				continue;
-
-			if (checkLOS(pOther, maxSightRange))
-			{
-				bestDistSq = distSq;
-				m_aiTargetId = pOther->GetEntityId();
-				pTargetActor = pOther;
-				hasLOS = true;
-			}
-		}
-	}
-	else if (pTargetActor)
-	{
-		hasLOS = checkLOS(pTargetActor, maxSightRange);
-		if (!hasLOS)
-		{
-			m_aiTargetId = 0;
-			pTargetActor = nullptr;
-		}
-	}
-
-	// 3-man squad membership, role orders (Capture / Offensive), friendly player follow, and formation slot
-	const float nowTime = gEnv->pTimer ? gEnv->pTimer->GetFrameStartTime().GetSeconds() : 0.0f;
-	RefreshTurretHazards(pGameRules, nowTime);
-	SAISquad* pSquad = GetOrAssignSquad(myId, myTeam, m_pGameFramework, pGameRules);
-	const bool isSquadLeader = (!pSquad || pSquad->leaderId == myId);
-	ESquadRole squadRole = pSquad ? pSquad->role : eSR_Capture;
-	CActor* pSquadLeader = nullptr;
-	bool hasFollowGoal = false;
-	Vec3 squadLeaderPos = myPos;
-	Vec3 squadFormationPos = myPos;
-	float distToSquadSlot = 0.0f;
-	float distToSquadLeader = 0.0f;
-	float distToFollowGoal = 0.0f;
-	Vec3 followFormationPos = myPos;
-
-	if (pSquad)
-	{
-		// Expire or complete the active 20m walk-toward-player order
-		if (pSquad->hasFollowGoal)
-		{
-			Vec3 toGoal = pSquad->followGoalPos - myPos;
-			toGoal.z = 0.0f;
-			const bool leaderArrived = isSquadLeader && toGoal.len2() <= 2.2f * 2.2f;
-			if (leaderArrived || nowTime >= pSquad->followExpireTime)
-			{
-				pSquad->hasFollowGoal = false;
-				pSquad->followPlayerId = 0;
-				pSquad->followCooldownUntil = nowTime + 10.0f;
-			}
-		}
-
-		// If not currently walking toward a player (and off cooldown), spot any visible same-team player within 25m
-		if (!pSquad->hasFollowGoal && nowTime >= pSquad->followCooldownUntil && myTeam > 0)
-		{
-			float bestPlayerDistSq = 25.0f * 25.0f;
-			EntityId bestPlayerId = 0;
-			CActor* pBestPlayer = nullptr;
-
-			IActorIteratorPtr it = m_pGameFramework->GetIActorSystem()->CreateActorIterator();
-			while (IActor* pAct = it->Next())
-			{
-				CActor* pOther = static_cast<CActor*>(pAct);
-				if (!pOther || !pOther->IsPlayer() || pOther->GetHealth() <= 0)
-					continue;
-				if (pOther->GetEntity()->IsHidden() || pOther->GetSpectatorMode() != CActor::eASM_None)
-					continue;
-				if (pGameRules->GetTeam(pOther->GetEntityId()) != myTeam)
-					continue;
-
-				const float distSq = (pOther->GetEntity()->GetWorldPos() - myPos).len2();
-				if (distSq > bestPlayerDistSq)
-					continue;
-
-				if (checkLOS(pOther, 25.0f))
-				{
-					bestPlayerDistSq = distSq;
-					bestPlayerId = pOther->GetEntityId();
-					pBestPlayer = pOther;
-				}
-			}
-
-			if (pBestPlayer)
-			{
-				IVehicle* pPVeh = pBestPlayer->GetLinkedVehicle();
-				const Vec3 pPos = pPVeh ? pPVeh->GetEntity()->GetWorldPos() : pBestPlayer->GetEntity()->GetWorldPos();
-				Vec3 toP = pPos - myPos;
-				toP.z = 0.0f;
-				const float d = toP.GetLength();
-				// Walk up to 20m toward the spotted player (never closer than ~1.8m)
-				const float walkDist = min(20.0f, max(0.0f, d - 1.8f));
-				if (walkDist > 0.5f && d > 0.01f)
-				{
-					pSquad->followGoalPos = myPos + (toP / d) * walkDist;
-					pSquad->hasFollowGoal = true;
-					pSquad->followPlayerId = bestPlayerId;
-					pSquad->followExpireTime = nowTime + 12.0f;
-				}
-				else
-				{
-					pSquad->followCooldownUntil = nowTime + 10.0f;
-				}
-			}
-		}
-
-		if (pSquad->hasFollowGoal)
-		{
-			hasFollowGoal = true;
-			Vec3 dirToGoal = pSquad->followGoalPos - myPos;
-			dirToGoal.z = 0.0f;
-			dirToGoal.NormalizeSafe(m_baseQuat.GetColumn1());
-			const Vec3 rightDir(dirToGoal.y, -dirToGoal.x, 0.0f);
-
-			// Spread squad members with at least 1.5m spacing around the goal point
-			int memberIdx = 0;
-			for (size_t i = 0; i < pSquad->members.size(); ++i)
-			{
-				if (pSquad->members[i] == myId)
-				{
-					memberIdx = static_cast<int>(i);
-					break;
-				}
-			}
-			const float backOff = (memberIdx == 0) ? 0.0f : 2.0f;
-			const float sideOff = (memberIdx == 0) ? 0.0f : ((memberIdx % 2 == 1) ? -2.0f : 2.0f);
-			followFormationPos = pSquad->followGoalPos - dirToGoal * backOff + rightDir * sideOff;
-
-			Vec3 toSlot = followFormationPos - myPos;
-			toSlot.z = 0.0f;
-			distToFollowGoal = toSlot.GetLength();
-		}
-
-		if (isSquadLeader)
-		{
-			UpdateSquadOrders(*pSquad, myPos, pGameRules, nowTime);
-		}
-		else
-		{
-			pSquadLeader = static_cast<CActor*>(m_pGameFramework->GetIActorSystem()->GetActor(pSquad->leaderId));
-			if (pSquadLeader && pSquadLeader->GetHealth() > 0)
-			{
-				squadLeaderPos = pSquadLeader->GetEntity()->GetWorldPos();
-
-				Vec3 leaderFwd = pSquadLeader->GetEntity()->GetWorldTM().GetColumn(1);
-				leaderFwd.z = 0.0f;
-				leaderFwd.NormalizeSafe(Vec3(0.0f, 1.0f, 0.0f));
-				const Vec3 leaderRight(leaderFwd.y, -leaderFwd.x, 0.0f);
-
-				const int slotIdx = GetSquadMemberSlot(*pSquad, myId);
-				const float sideSign = (slotIdx % 2 == 1) ? -1.0f : 1.0f;
-				// Keep wingmen comfortably spaced (>= 1.5m from leader and each other)
-				squadFormationPos = squadLeaderPos - leaderFwd * 2.0f + leaderRight * (1.8f * sideSign);
-
-				Vec3 toSlot = squadFormationPos - myPos;
-				toSlot.z = 0.0f;
-				distToSquadSlot = toSlot.GetLength();
-
-				Vec3 toLeader = squadLeaderPos - myPos;
-				toLeader.z = 0.0f;
-				distToSquadLeader = toLeader.GetLength();
-			}
-		}
-
-		squadRole = pSquad->role;
-		m_aiObjectiveId = pSquad->objectiveId;
-	}
-	else if (m_aiObjTimer <= 0.0f || m_aiObjectiveId == 0)
-	{
-		// Fallback solo targeting when bot has no team
-		m_aiObjTimer = 1.0f;
-		m_aiObjectiveId = 0;
-
-		IEntityClass* pFactoryClass = gEnv->pEntitySystem->GetClassRegistry()->FindClass("Factory");
-		CGameRules::TSpawnLocations groups;
-		pGameRules->GetSpawnGroups(groups);
-
-		float bestFactoryDistSq = 1e30f;
-		EntityId bestFactoryId = 0;
-		float bestGroupDistSq = 1e30f;
-		EntityId bestGroupId = 0;
-
-		for (EntityId gid : groups)
-		{
-			const int gTeam = pGameRules->GetTeam(gid);
-			if (myTeam > 0 && gTeam == myTeam)
-				continue;
-
-			IEntity* pGroupEnt = gEnv->pEntitySystem->GetEntity(gid);
-			if (!pGroupEnt)
-				continue;
-
-			const float distSq = (pGroupEnt->GetWorldPos() - myPos).len2();
-			if (pFactoryClass && pGroupEnt->GetClass() == pFactoryClass)
-			{
-				if (distSq < bestFactoryDistSq)
-				{
-					bestFactoryDistSq = distSq;
-					bestFactoryId = gid;
-				}
-			}
-			else if (distSq < bestGroupDistSq)
-			{
-				bestGroupDistSq = distSq;
-				bestGroupId = gid;
-			}
-		}
-
-		m_aiObjectiveId = bestFactoryId ? bestFactoryId : bestGroupId;
-	}
 
 	// Ensure Grunt selects a weapon if one is in its inventory
 	if (!pCurItem)
@@ -6229,260 +5723,19 @@ void CPlayer::UpdateServerAI(float frameTime)
 		}
 	}
 
-	Vec3 moveDir(0.0f, 0.0f, 0.0f);
-	Vec3 lookPos = eyePos + m_baseQuat.GetColumn1() * 10.0f;
-	Vec3 aimPos = lookPos;
-	Vec3 targetAimPos(0.0f, 0.0f, 0.0f);
-	float targetDist = 1e30f;
-	bool wantSprint = false;
-	bool wantJump = false;
-
-	auto followPathTo = [&](const Vec3& goalPos, float stopDist, bool allowSprint) -> bool
+	if (!m_aiControlActive)
 	{
-		Vec3 toGoal = goalPos - myPos;
-		toGoal.z = 0.0f;
-		const float dist = toGoal.GetLength();
-		if (dist <= stopDist)
-		{
-			m_aiPath.clear();
-			m_aiPathIdx = 0;
-			return false;
-		}
-
-		// Follow active wall-escape vector briefly before retrying A*
-		if (m_aiEscapeTimer > 0.0f && m_aiEscapeDir.len2() > 0.01f)
-		{
-			moveDir = m_aiEscapeDir;
-			wantSprint = false;
-			lookPos = eyePos + moveDir * 12.0f;
-			aimPos = lookPos;
-			return true;
-		}
-
-		m_aiPathTimer -= frameTime;
-		if (m_aiPathTimer <= 0.0f || m_aiPath.empty() || m_aiPathIdx >= m_aiPath.size() || (goalPos - m_aiPathGoal).len2() > 8.0f * 8.0f)
-		{
-			m_aiPathTimer = 1.6f + (static_cast<float>(myId % 9) * 0.1f);
-			m_aiPathGoal = goalPos;
-			BuildLocalAIPath(myPos, goalPos, myTeam, GetEntity()->GetPhysics(), m_aiPath);
-			m_aiPathIdx = 0;
-
-			// Never run blindly straight into a wall when A* finds no valid path out
-			if (m_aiPath.empty())
-			{
-				const Vec3 goalDir = toGoal / max(dist, 0.01f);
-				m_aiEscapeDir = FindClearestEscapeDir(myPos, goalDir, 0.52f, 0.95f, m_aiStrafeSign, GetEntity()->GetPhysics());
-				m_aiEscapeTimer = 1.0f;
-				moveDir = m_aiEscapeDir;
-				lookPos = eyePos + moveDir * 12.0f;
-				aimPos = lookPos;
-				return true;
-			}
-		}
-
-		while (m_aiPathIdx < m_aiPath.size())
-		{
-			Vec3 toWp = m_aiPath[m_aiPathIdx] - myPos;
-			toWp.z = 0.0f;
-			if (toWp.len2() < 2.2f * 2.2f)
-				++m_aiPathIdx;
-			else
-				break;
-		}
-
-		const Vec3 wp = (m_aiPathIdx < m_aiPath.size()) ? m_aiPath[m_aiPathIdx] : goalPos;
-		Vec3 toWp = wp - myPos;
-		toWp.z = 0.0f;
-		const float wpLen = toWp.GetLength();
-		if (wpLen > 0.1f)
-		{
-			moveDir = toWp / wpLen;
-			wantSprint = allowSprint && (dist > 30.0f);
-			lookPos = eyePos + moveDir * 15.0f;
-			aimPos = lookPos;
-			return true;
-		}
-		return false;
-	};
-
-	if (m_aiEscapeTimer > 0.0f)
-		m_aiEscapeTimer -= frameTime;
-
-	const bool wingmanTethered = (!hasFollowGoal && !isSquadLeader && pSquadLeader && distToSquadLeader > 16.0f);
-	const bool wingmanHolding = (!hasFollowGoal && !isSquadLeader && pSquadLeader);
-
-	if (hasFollowGoal && (!pTargetActor || !hasLOS))
-	{
-		// Walk 20m toward the spotted friendly player (still keeps >= 1.5m separation)
-		followPathTo(followFormationPos, 1.6f, distToFollowGoal > 12.0f);
-	}
-	else if (wingmanTethered)
-	{
-		// Rejoin squad leader when drifted too far apart (still fires if enemy is in LOS)
-		followPathTo(squadFormationPos, 1.8f, distToSquadLeader > 10.0f);
-		wantSprint = (distToSquadLeader > 10.0f);
-		if (pTargetActor && hasLOS)
-		{
-			targetAimPos = pTargetActor->GetEntity()->GetWorldPos() + Vec3(0.0f, 0.0f, 1.2f);
-			Vec3 toEnemy = targetAimPos - myPos;
-			toEnemy.z = 0.0f;
-			targetDist = toEnemy.GetLength();
-			lookPos = targetAimPos;
-			aimPos = targetAimPos;
-		}
-	}
-	else if (pTargetActor && hasLOS)
-	{
-		const Vec3 otherPos = pTargetActor->GetEntity()->GetWorldPos();
-		targetAimPos = otherPos + Vec3(0.0f, 0.0f, 1.2f);
-		Vec3 toEnemy = otherPos - myPos;
-		toEnemy.z = 0.0f;
-		targetDist = toEnemy.GetLength();
-		const Vec3 toEnemyDir = targetDist > 0.01f ? (toEnemy / targetDist) : m_baseQuat.GetColumn1();
-		const Vec3 sideDir(-toEnemyDir.y, toEnemyDir.x, 0.0f);
-
-		const float engageDist = (squadRole == eSR_Offensive) ? 14.0f : 22.0f;
-		if (targetDist > engageDist)
-		{
-			moveDir = toEnemyDir;
-		}
-		else if (targetDist < 10.0f)
-		{
-			moveDir = (-toEnemyDir + sideDir * (m_aiStrafeSign * 0.5f)).GetNormalizedSafe(sideDir);
-		}
-		else
-		{
-			moveDir = sideDir * m_aiStrafeSign;
-		}
-
-		lookPos = targetAimPos;
-		aimPos = targetAimPos;
-	}
-	else if (wingmanHolding)
-	{
-		if (!followPathTo(squadFormationPos, 1.8f, distToSquadSlot > 10.0f))
-		{
-			const float angle = m_aiStrafeTimer * 1.2f;
-			const Vec3 scanDir(cosf(angle), sinf(angle), 0.0f);
-			lookPos = eyePos + scanDir * 15.0f;
-			aimPos = lookPos;
-		}
-	}
-	else if (squadRole == eSR_Offensive && nearestEnemyDistSq < 1e30f)
-	{
-		followPathTo(nearestEnemyPos, 8.0f, true);
-	}
-	else if (m_aiObjectiveId != 0)
-	{
-		if (IEntity* pObjEnt = gEnv->pEntitySystem->GetEntity(m_aiObjectiveId))
-		{
-			if (!followPathTo(pObjEnt->GetWorldPos(), 6.0f, true))
-			{
-				const float angle = m_aiStrafeTimer * 1.2f;
-				const Vec3 scanDir(cosf(angle), sinf(angle), 0.0f);
-				lookPos = eyePos + scanDir * 15.0f;
-				aimPos = lookPos;
-			}
-		}
-	}
-	else if (nearestEnemyDistSq < 1e30f)
-	{
-		followPathTo(nearestEnemyPos, 8.0f, true);
+		if (m_aiFiring && pWeapon)
+			pWeapon->StopFire();
+		m_aiFiring = false;
+		m_bSprinting = false;
+		m_actions &= ~ACTION_SPRINT;
+		return;
 	}
 
-	// Avoid walking into enemy AutoTurret kill zones
-	moveDir = ApplyTurretAvoidance(myPos, moveDir, myTeam);
-
-	// Enforce minimum 1.5m separation from all other living bots and players
-	{
-		const float kMinActorDist = 1.5f;
-		Vec3 sepVec(0.0f, 0.0f, 0.0f);
-		bool tooClose = false;
-		IActorIteratorPtr sepIt = m_pGameFramework->GetIActorSystem()->CreateActorIterator();
-		while (IActor* pAct = sepIt->Next())
-		{
-			CActor* pOther = static_cast<CActor*>(pAct);
-			if (!pOther || pOther == this || pOther->GetHealth() <= 0)
-				continue;
-			if (pOther->GetEntity()->IsHidden() || pOther->GetSpectatorMode() != CActor::eASM_None)
-				continue;
-
-			Vec3 away = myPos - pOther->GetEntity()->GetWorldPos();
-			away.z = 0.0f;
-			const float distSq = away.len2();
-			if (distSq < kMinActorDist * kMinActorDist)
-			{
-				const float dist = sqrtf(distSq);
-				if (dist > 0.01f)
-					away /= dist;
-				else
-					away.Set(static_cast<float>((myId % 2 == 0) ? 1 : -1), 0.0f, 0.0f);
-
-				sepVec += away * (1.0f + (kMinActorDist - dist) / kMinActorDist);
-				tooClose = true;
-			}
-			else if (distSq < (kMinActorDist + 0.35f) * (kMinActorDist + 0.35f) && moveDir.len2() > 0.01f)
-			{
-				const float dist = sqrtf(distSq);
-				away /= dist;
-				const float toward = moveDir.Dot(-away);
-				if (toward > 0.0f)
-					moveDir += away * toward;
-			}
-		}
-
-		if (tooClose && sepVec.len2() > 0.001f)
-		{
-			sepVec.Normalize();
-			moveDir = (moveDir.len2() > 0.01f)
-				? (sepVec * 1.5f + moveDir * 0.5f).GetNormalizedSafe(sepVec)
-				: sepVec;
-			wantSprint = false;
-		}
-		else if (moveDir.len2() > 1.0f)
-		{
-			moveDir.Normalize();
-		}
-	}
-
-	// Local multi-height obstacle + wall-normal slide + steep-hill slope safety check
-	if (moveDir.len2() > 0.01f)
-	{
-		bool blocked = false;
-		Vec3 wallNormal(0.0f, 0.0f, 0.0f);
-		moveDir = SteerAroundObstaclesAndSlopes(
-			myPos, moveDir, 3.2f, 0.45f, 0.52f, 0.95f, m_aiStrafeSign,
-			GetEntity()->GetPhysics(), &blocked, &wallNormal);
-		if (blocked)
-			wantSprint = false;
-
-		m_aiStuckTimer += frameTime;
-		if (m_aiStuckTimer >= 0.85f)
-		{
-			m_aiStuckTimer = 0.0f;
-			if ((myPos - m_aiLastPos).len2() < 0.70f * 0.70f)
-			{
-				m_aiStrafeSign = -m_aiStrafeSign;
-				m_aiPath.clear();
-				m_aiPathIdx = 0;
-				m_aiPathTimer = 0.0f;
-				const Vec3 escapeBias = (wallNormal.len2() > 0.01f) ? wallNormal : (-moveDir);
-				m_aiEscapeDir = FindClearestEscapeDir(myPos, escapeBias, 0.52f, 0.95f, m_aiStrafeSign, GetEntity()->GetPhysics());
-				m_aiEscapeTimer = 1.1f;
-				moveDir = m_aiEscapeDir;
-			}
-			m_aiLastPos = myPos;
-		}
-	}
-	else
-	{
-		m_aiStuckTimer = 0.0f;
-		m_aiLastPos = myPos;
-	}
-
-	// Drive movement controller
+	// Execute desired movement / look / aim / fire state pushed from Lua (BAI.lua)
 	CMovementRequest mr;
-	Vec3 localMove = m_baseQuat.GetInverted().GetNormalized() * moveDir;
+	Vec3 localMove = m_baseQuat.GetInverted().GetNormalized() * m_aiMoveDir;
 	localMove.z = 0.0f;
 	if (localMove.len2() > 1.0f)
 		localMove.Normalize();
@@ -6491,45 +5744,43 @@ void CPlayer::UpdateServerAI(float frameTime)
 	mr.SetAllowStrafing(true);
 	mr.SetStance(STANCE_STAND);
 	mr.SetPseudoSpeed(localMove.len2() > 0.01f ? 1.0f : 0.0f);
-	mr.SetLookTarget(lookPos);
-	mr.SetAimTarget(aimPos);
-	mr.SetBodyTarget(lookPos);
-	if (pTargetActor && hasLOS)
-		mr.SetFireTarget(targetAimPos);
+	mr.SetLookTarget(m_aiLookPos);
+	mr.SetAimTarget(m_aiAimPos);
+	mr.SetBodyTarget(m_aiLookPos);
+	if (m_aiHasFireTarget)
+		mr.SetFireTarget(m_aiFirePos);
 	else
 		mr.ClearFireTarget();
-	if (wantJump)
+	if (m_aiWantJump)
+	{
 		mr.SetJump();
+		m_aiWantJump = false;
+	}
 
 	m_pMovementController->RequestMovement(mr);
 
-	m_bSprinting = wantSprint;
-	if (wantSprint)
+	m_bSprinting = m_aiWantSprint;
+	if (m_aiWantSprint)
 		m_actions |= ACTION_SPRINT;
 	else
 		m_actions &= ~ACTION_SPRINT;
 
-	// Burst firing & reload logic
+	// Weapon reload & trigger execution
 	bool shouldFire = false;
-	if (pTargetActor && hasLOS && targetDist < 75.0f && pWeapon)
+	if (m_aiWantFire && pWeapon)
 	{
 		IFireMode* pFM = pWeapon->GetFireMode(pWeapon->GetCurrentFireMode());
 		if (pFM)
 		{
 			if (pFM->IsReloading())
-			{
 				shouldFire = false;
-			}
 			else if (pWeapon->GetAmmoCount(pFM->GetAmmoType()) == 0)
 			{
 				shouldFire = false;
 				pWeapon->Reload(false);
 			}
 			else
-			{
-				const float burstCycle = fmodf(m_aiFireTimer, 1.45f);
-				shouldFire = (burstCycle < 1.1f);
-			}
+				shouldFire = true;
 		}
 	}
 
@@ -6600,7 +5851,7 @@ bool CPlayer::NetSerialize(TSerialize ser, EEntityAspects aspect, uint8 profile,
 	if (aspect == ASPECT_HEALTH)
 	{
 		ser.Value("health", m_health, 'hlth');
-		if (!IsPlayer() && g_pGameCVars->mp_crymp >= 2)
+		if (!IsPlayer() && g_pGameCVars->mp_ai >= 1)
 		{
 			ser.Value("aiHealth", m_health);
 			ser.Value("aiMaxHealth", m_maxHealth);
@@ -6647,12 +5898,11 @@ bool CPlayer::NetSerialize(TSerialize ser, EEntityAspects aspect, uint8 profile,
 		{
 			if (m_pPlayerInput)
 				m_pPlayerInput->GetState(serializedInput);
-			else if (gEnv->bServer && gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars->mp_crymp >= 2)
+			else if (gEnv->bServer && gEnv->bMultiplayer && !IsPlayer() && g_pGameCVars->mp_ai >= 1)
 				BuildAISerializedInput(serializedInput);
 		}
 
-		//CryMP: improved serialization accuracy for clients with CryMP mod
-		//Smoother weapon dir changes (Server enables it with mp_crymp 1; >= 2 also enables AI sync)
+		//CryMP: improved serialization accuracy for clients with CryMP mod (AI sync is gated by mp_ai >= 1)
 		if (g_pGameCVars->mp_crymp >= 1)
 			serializedInput.Serialize_CryMP(ser);
 		else

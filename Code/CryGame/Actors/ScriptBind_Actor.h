@@ -153,6 +153,16 @@ public:
 	int GetLookAtPoint(IFunctionHandler* pH, float maxDist);
 	int SetHeldObjectOffsets(IFunctionHandler* pH);
 
+	// AI execution bridge and pathfinding/physics helpers (used by AdditionalScripts/BAI.lua)
+	int SetAIControl(IFunctionHandler* pH, Vec3 moveDir, Vec3 lookPos, Vec3 aimPos, Vec3 firePos, bool hasFireTarget, bool wantFire, bool wantSprint, bool wantJump);
+	int ClearAIControl(IFunctionHandler* pH);
+	int FindAIPath(IFunctionHandler* pH, Vec3 goalPos, int teamId);
+	int SteerAI(IFunctionHandler* pH, Vec3 desiredDir, float preferSign, float probeDist);
+	int FindAIEscapeDir(IFunctionHandler* pH, Vec3 preferredDir, float preferSign);
+	int ApplyAITurretAvoidance(IFunctionHandler* pH, Vec3 moveDir, int teamId);
+	int IsPointGuardedByEnemyTurret(IFunctionHandler* pH, Vec3 pos, int teamId);
+	int HasAILOS(IFunctionHandler* pH, Vec3 targetPos, float maxDist, ScriptHandle targetId);
+
 	//misc
 	//virtual int MeleeEffect(IFunctionHandler *pH);
 

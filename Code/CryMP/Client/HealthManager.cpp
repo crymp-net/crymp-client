@@ -40,7 +40,7 @@ int CHealthManager::GetHealth(IActor* iActor) {
 
 	if (pLocalActor == pActor) {
 		health = pActor->GetHealth();
-	} else if (!pActor->IsPlayer() && g_pGameCVars && g_pGameCVars->mp_crymp >= 2) {
+	} else if (!pActor->IsPlayer() && g_pGameCVars && g_pGameCVars->mp_ai >= 1) {
 		health = pActor->GetHealth();
 	} else if (pActor->GetHealth() <= 0) {
 		health = 0;

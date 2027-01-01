@@ -419,6 +419,16 @@ public:
 	void SetDeathTimer() { m_fDeathTime = gEnv->pTimer->GetFrameStartTime().GetSeconds(); }
 	float GetDeathTime() const { return m_fDeathTime; }
 
+	// Lua-driven server AI execution bridge and pathfinding/physics helpers (see AdditionalScripts/BAI.lua)
+	void SetAIControl(const Vec3& moveDir, const Vec3& lookPos, const Vec3& aimPos, const Vec3& firePos, bool hasFireTarget, bool wantFire, bool wantSprint, bool wantJump);
+	void ClearAIControl();
+	void FindAIPath(const Vec3& goalPos, int myTeam, std::vector<Vec3>& outPath);
+	Vec3 SteerAI(const Vec3& desiredDir, float preferSign, float probeDist, bool& outBlocked, Vec3& outWallNormal);
+	Vec3 FindAIEscapeDir(const Vec3& preferredDir, float preferSign);
+	Vec3 ApplyAITurretAvoidance(const Vec3& moveDir, int myTeam);
+	bool IsPointGuardedByEnemyTurret(const Vec3& pos, int myTeam);
+	bool CheckAILineOfSight(const Vec3& targetPos, float maxDist, EntityId ignoreTargetId);
+
 	bool ProcessProceduralLean(float frameTime);
 	void SufferingHighLatency(bool highLatency);
 
@@ -843,22 +853,16 @@ protected:
 	Vec3 m_lastAIMove;
 	Vec3 m_lastAILook;
 
-	// Server-side autonomous AI controller state (used on MP maps without navmesh)
-	EntityId m_aiTargetId;
-	EntityId m_aiObjectiveId;
-	Vec3 m_aiLastPos;
-	float m_aiScanTimer;
-	float m_aiObjTimer;
-	float m_aiFireTimer;
-	float m_aiStrafeTimer;
-	float m_aiStuckTimer;
-	float m_aiPathTimer;
-	Vec3 m_aiPathGoal;
-	std::vector<Vec3> m_aiPath;
-	size_t m_aiPathIdx;
-	Vec3 m_aiEscapeDir;
-	float m_aiEscapeTimer;
-	float m_aiStrafeSign;
+	// Server-side AI execution state (planning & squads live in Lua AdditionalScripts/BAI.lua)
+	Vec3 m_aiMoveDir;
+	Vec3 m_aiLookPos;
+	Vec3 m_aiAimPos;
+	Vec3 m_aiFirePos;
+	bool m_aiHasFireTarget;
+	bool m_aiWantFire;
+	bool m_aiWantSprint;
+	bool m_aiWantJump;
+	bool m_aiControlActive;
 	bool m_aiFiring;
 
 	// compatibility with old code: which actions are set

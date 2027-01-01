@@ -1093,7 +1093,7 @@ void CGameRules::RevivePlayer(CActor* pActor, const Vec3& pos, const Ang3& angle
 	int health = 100;
 	if (!gEnv->bMultiplayer && pActor->IsClient())
 		health = g_pGameCVars->g_playerHealthValue;
-	else if (!pActor->IsPlayer() && pActor->GetMaxHealth() > 0 && g_pGameCVars && g_pGameCVars->mp_crymp >= 2)
+	else if (!pActor->IsPlayer() && pActor->GetMaxHealth() > 0 && g_pGameCVars && g_pGameCVars->mp_ai >= 1)
 		health = pActor->GetMaxHealth();
 	pActor->SetMaxHealth(health);
 
@@ -1765,7 +1765,7 @@ void CGameRules::GetTeamPlayers(int teamId, TPlayers& players)
 //------------------------------------------------------------------------
 void CGameRules::SyncAITeamSpecies(EntityId id, int teamId)
 {
-	if (!gEnv->bServer || !gEnv->pAISystem || !id || g_pGameCVars->mp_crymp < 2)
+	if (!gEnv->bServer || !gEnv->pAISystem || !id || g_pGameCVars->mp_ai < 1)
 		return;
 
 	IEntity* pEntity = m_pEntitySystem ? m_pEntitySystem->GetEntity(id) : nullptr;
