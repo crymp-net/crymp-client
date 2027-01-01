@@ -62,6 +62,8 @@ BAI.config = {
 
 	-- Squad coordination
 	maxSquadSize              = 3,     -- Never exceed 3 bots per squad
+	maxSquadsPerObjective     = 2,     -- Max friendly squads assigned to the same objective (non-FFA)
+	ffaSpawnArriveDist        = 8.0,   -- Pick next random SpawnGroup in InstantAction when leader is this close
 	roleMinDuration           = 22.0,  -- Seconds before re-evaluating squad orders
 	roleStaggerMod            = 10,    -- Per-squad stagger added to role duration
 	factoryBonusScore         = 80.0,  -- Score discount for Factory objectives
@@ -640,8 +642,32 @@ end
 -- Squad management (max 3 per squad, Capture / Offensive roles)
 -- =============================================================================
 
+--- Returns true when running free-for-all InstantAction.
+function BAI:IsFFA()
+	return g_gameRules ~= nil and g_gameRules.class == "InstantAction"
+end
+
+--- Returns true if two entity IDs currently belong to the same squad.
+function BAI:AreSquadMates(idA, idB)
+	if not idA or not idB or idA == idB then
+		return false
+	end
+	for _, sq in ipairs(self.squads) do
+		local foundA, foundB = false, false
+		for _, mid in ipairs(sq.members) do
+			if mid == idA then foundA = true end
+			if mid == idB then foundB = true end
+		end
+		if foundA and foundB then
+			return true
+		end
+	end
+	return false
+end
+
 --- Removes dead/missing/team-changed members from squads and promotes a new leader if needed.
 function BAI:PruneSquads()
+	local isFFA = self:IsFFA()
 	local i = 1
 	while i <= #self.squads do
 		local sq = self.squads[i]
@@ -651,7 +677,7 @@ function BAI:PruneSquads()
 			local ent = System.GetEntity(mid)
 			local valid = ent and ent.actor and not ent.actor:IsPlayer()
 				and (ent.actor:GetHealth() or 0) > 0
-				and (g_gameRules.game:GetTeam(mid) == sq.teamId)
+				and (isFFA or g_gameRules.game:GetTeam(mid) == sq.teamId)
 			if not valid then
 				table.remove(sq.members, m)
 			else
@@ -677,14 +703,17 @@ function BAI:PruneSquads()
 	end
 end
 
---- Finds `botId`'s squad, joins the smallest team squad with room (< 3), or creates a new one.
+--- Finds `botId`'s squad, joins the smallest eligible squad with room (< 3), or creates a new one.
+-- In InstantAction (FFA), bots form squads with `teamId = 0` and fight all other squads and players.
 function BAI:GetOrAssignSquad(botId, teamId)
-	if teamId <= 0 then
+	local isFFA = self:IsFFA()
+	if not isFFA and teamId <= 0 then
 		return nil
 	end
+	local sqTeam = isFFA and 0 or teamId
 
 	for _, sq in ipairs(self.squads) do
-		if sq.teamId == teamId then
+		if sq.teamId == sqTeam then
 			for _, mid in ipairs(sq.members) do
 				if mid == botId then
 					return sq
@@ -695,7 +724,7 @@ function BAI:GetOrAssignSquad(botId, teamId)
 
 	local best = nil
 	for _, sq in ipairs(self.squads) do
-		if sq.teamId == teamId and #sq.members < self.config.maxSquadSize then
+		if sq.teamId == sqTeam and #sq.members < self.config.maxSquadSize then
 			if not best or #sq.members < #best.members then
 				best = sq
 			end
@@ -709,10 +738,10 @@ function BAI:GetOrAssignSquad(botId, teamId)
 
 	local sq = {
 		id                  = self.nextSquadId,
-		teamId              = teamId,
+		teamId              = sqTeam,
 		leaderId            = botId,
 		members             = { botId },
-		role                = "capture",   -- "capture" | "offensive"
+		role                = isFFA and "offensive" or "capture", -- "capture" | "offensive"
 		objectiveId         = nil,
 		roleExpireTime      = 0,
 		orderEpoch          = 0,
@@ -741,7 +770,77 @@ function BAI:GetSquadMemberSlot(sq, botId)
 end
 
 --- Assigns or rotates a squad's role ("capture" or "offensive") and target objective.
+-- In InstantAction (FFA), squads roam randomly from SpawnGroup to SpawnGroup.
+-- In team modes, at most `maxSquadsPerObjective` (2) squads may target the same objective.
 function BAI:UpdateSquadOrders(sq, leaderEnt, leaderPos, now)
+	if self:IsFFA() then
+		local needNextSpawn = (now >= sq.roleExpireTime)
+		if not needNextSpawn then
+			local curEnt = sq.objectiveId and System.GetEntity(sq.objectiveId)
+			if not curEnt then
+				needNextSpawn = true
+			elseif vecLen2D(vecSub2D(curEnt:GetWorldPos(), leaderPos)) <= self.config.ffaSpawnArriveDist then
+				needNextSpawn = true
+			end
+		end
+		if not needNextSpawn then
+			return
+		end
+
+		sq.role = "offensive"
+		sq.orderEpoch = sq.orderEpoch + 1
+		sq.roleExpireTime = now + self.config.roleMinDuration + ((sq.id * 3) % self.config.roleStaggerMod)
+
+		-- Gather SpawnGroups (fallback to SpawnGroup class entities, then SpawnLocations)
+		local candidates = {}
+		local groups = g_gameRules.game:GetSpawnGroups()
+		if groups then
+			for _, gid in pairs(groups) do
+				if System.GetEntity(gid) then
+					candidates[#candidates + 1] = gid
+				end
+			end
+		end
+		if #candidates == 0 then
+			local sgEnts = System.GetEntitiesByClass("SpawnGroup")
+			if sgEnts then
+				for _, ent in ipairs(sgEnts) do
+					if ent then
+						candidates[#candidates + 1] = ent.id
+					end
+				end
+			end
+		end
+		if #candidates == 0 then
+			local locs = g_gameRules.game:GetSpawnLocations()
+			if locs then
+				for _, lid in pairs(locs) do
+					if System.GetEntity(lid) then
+						candidates[#candidates + 1] = lid
+					end
+				end
+			end
+		end
+
+		if #candidates == 0 then
+			sq.objectiveId = nil
+			return
+		end
+
+		-- Prefer picking a different SpawnGroup than the one we just visited
+		local filtered = {}
+		if #candidates > 1 and sq.objectiveId then
+			for _, cid in ipairs(candidates) do
+				if cid ~= sq.objectiveId then
+					filtered[#filtered + 1] = cid
+				end
+			end
+		end
+		local pool = (#filtered > 0) and filtered or candidates
+		sq.objectiveId = pool[math.random(1, #pool)]
+		return
+	end
+
 	local myTeam = sq.teamId
 
 	local needNewOrder = (now >= sq.roleExpireTime)
@@ -791,7 +890,7 @@ function BAI:UpdateSquadOrders(sq, leaderEnt, leaderPos, now)
 	sq.objectiveId = nil
 	sq.roleExpireTime = now + self.config.roleMinDuration + ((sq.id * 3) % self.config.roleStaggerMod)
 
-	-- Pick best uncaptured/enemy objective (Factory bonus, enemy bonus, turret penalty, spread penalty)
+	-- Pick best uncaptured/enemy objective (max `maxSquadsPerObjective` squads per objective)
 	local bestScore = 1e30
 	local bestObjId = nil
 	for _, gid in pairs(groups) do
@@ -799,33 +898,44 @@ function BAI:UpdateSquadOrders(sq, leaderEnt, leaderPos, now)
 		if ent then
 			local gTeam = g_gameRules.game:GetTeam(gid)
 			if gTeam ~= myTeam then
-				local gPos = ent:GetWorldPos()
-				local score = vecLen2D(vecSub2D(gPos, leaderPos))
-
-				if ent.class == "Factory" then
-					score = score - self.config.factoryBonusScore
-				end
-				if chosenRole == "offensive" and gTeam ~= 0 then
-					score = score - self.config.offensiveEnemyObjBonus
-				end
-				if leaderEnt.actor and leaderEnt.actor:IsPointGuardedByEnemyTurret(gPos, myTeam) then
-					score = score + self.config.turretHazardPenalty
-				end
+				local assigned = 0
 				for _, other in ipairs(self.squads) do
 					if other.id ~= sq.id and other.teamId == myTeam and other.objectiveId == gid then
-						score = score + self.config.squadSpreadPenalty
+						assigned = assigned + 1
 					end
 				end
 
-				if score < bestScore then
-					bestScore = score
-					bestObjId = gid
+				-- Hard cap: at most `maxSquadsPerObjective` (2) squads may target the same objective
+				if assigned < self.config.maxSquadsPerObjective then
+					local gPos = ent:GetWorldPos()
+					local score = vecLen2D(vecSub2D(gPos, leaderPos))
+
+					if ent.class == "Factory" then
+						score = score - self.config.factoryBonusScore
+					end
+					if chosenRole == "offensive" and gTeam ~= 0 then
+						score = score - self.config.offensiveEnemyObjBonus
+					end
+					if leaderEnt.actor and leaderEnt.actor:IsPointGuardedByEnemyTurret(gPos, myTeam) then
+						score = score + self.config.turretHazardPenalty
+					end
+					if assigned > 0 then
+						score = score + self.config.squadSpreadPenalty * assigned
+					end
+
+					if score < bestScore then
+						bestScore = score
+						bestObjId = gid
+					end
 				end
 			end
 		end
 	end
 
 	sq.objectiveId = bestObjId
+	if not sq.objectiveId then
+		sq.role = "offensive"
+	end
 end
 
 -- =============================================================================
@@ -833,7 +943,8 @@ end
 -- =============================================================================
 
 --- Returns true if `other` is a valid hostile target for `bot` (ignores cloaked players).
-function BAI:IsHostileActor(bot, myTeam, teamGame, other)
+-- In InstantAction (FFA), every actor outside `mySquad` is hostile.
+function BAI:IsHostileActor(bot, myTeam, teamGame, other, mySquad)
 	if not other or other.id == bot.id or not other.actor then
 		return false
 	end
@@ -849,6 +960,17 @@ function BAI:IsHostileActor(bot, myTeam, teamGame, other)
 	-- Cloaked players are completely invisible to AI bots
 	if other.actor.GetNanoSuitMode and other.actor:GetNanoSuitMode() == NANOMODE_CLOAK then
 		return false
+	end
+
+	if self:IsFFA() then
+		if mySquad then
+			for _, mid in ipairs(mySquad.members) do
+				if mid == other.id then
+					return false
+				end
+			end
+		end
+		return true
 	end
 
 	local otherTeam = g_gameRules.game:GetTeam(other.id) or 0
@@ -923,9 +1045,13 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 		st.strafeSign  = -st.strafeSign
 	end
 
+	-- Resolve squad early so FFA hostility checks can exempt squadmates
+	local isFFA = self:IsFFA()
+	local sq = self:GetOrAssignSquad(myId, myTeam)
+
 	-- 1. Validate current enemy target
 	local targetEnt = st.targetId and System.GetEntity(st.targetId) or nil
-	if not self:IsHostileActor(bot, myTeam, teamGame, targetEnt) then
+	if not self:IsHostileActor(bot, myTeam, teamGame, targetEnt, sq) then
 		st.targetId = nil
 		targetEnt = nil
 	end
@@ -942,7 +1068,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 
 		local bestDistSq = self.config.maxSightRange * self.config.maxSightRange
 		for _, other in ipairs(allActors) do
-			if self:IsHostileActor(bot, myTeam, teamGame, other) then
+			if self:IsHostileActor(bot, myTeam, teamGame, other, sq) then
 				local oPos = other:GetWorldPos()
 				local dSq = vecDistSq2D(oPos, myPos)
 				if dSq < nearestEnemyDistSq then
@@ -970,8 +1096,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 		end
 	end
 
-	-- 3. Squad membership, orders, and 25m -> 20m friendly player approach
-	local sq = self:GetOrAssignSquad(myId, myTeam)
+	-- 3. Squad orders and 25m -> 20m friendly player approach (team modes only)
 	local isLeader = (not sq or sq.leaderId == myId)
 	local squadRole = sq and sq.role or "capture"
 	local leaderEnt = nil
@@ -991,7 +1116,7 @@ function BAI:UpdateBot(bot, frameTime, allActors, teamGame, now)
 			end
 		end
 
-		if not sq.hasFollowGoal and now >= sq.followCooldownUntil and myTeam > 0 then
+		if not isFFA and not sq.hasFollowGoal and now >= sq.followCooldownUntil and myTeam > 0 then
 			local bestPlDistSq = self.config.playerSpotRange * self.config.playerSpotRange
 			local bestPlayer = nil
 			for _, other in ipairs(allActors) do

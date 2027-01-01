@@ -185,8 +185,9 @@ Handled by `BAI:UpdateFillWithAI()` (every `1.0s`):
 
 ## Squads, Behavior & Combat
 
-- **3-man squads (`maxSquadSize = 3`):** Bots on a team join the smallest squad with room or create a new one as leader. Dead, removed, or team-switched bots are pruned automatically.
-- **Roles (`capture` / `offensive`):** Never defend. Balance between capturing uncaptured/enemy objectives and pushing enemies & enemy-owned objectives (`-120` bonus for enemy-owned objectives, `14m` vs. `22m` engage range, `-80` `Factory` bonus, `+120` enemy AutoTurret penalty, `+400` spread penalty).
+- **3-man squads (`maxSquadSize = 3`):** Bots join the smallest squad with room or create a new one as leader. Dead, removed, or team-switched bots are pruned automatically.
+- **Roles (`capture` / `offensive`, team modes):** Never defend. Balance between capturing uncaptured/enemy objectives and pushing enemies & enemy-owned objectives (`-120` bonus for enemy-owned objectives, `14m` vs. `22m` engage range, `-80` `Factory` bonus, `+120` enemy AutoTurret penalty, `+400` spread penalty). **At most `2` squads (`maxSquadsPerObjective = 2`) may target the same objective**; excess squads switch to `offensive` and hunt enemies directly.
+- **`InstantAction` (FFA):** Bots still form cooperating 3-man squads (`teamId = 0`), protect their squadmates (zero same-squad friendly fire), fight all other squads and real players, disable friendly-player approach, and roam randomly from `SpawnGroup` to `SpawnGroup` (falling back to `SpawnLocation` entities if none exist).
 - **Approach friendly player:** Spotting a living, visible, same-team real player within **`25m`** sets a goal **`20m`** toward that player (clamped to stop `>= 1.8m` away), with a `12s` timeout and `10s` cooldown.
 - **Minimum `1.5m` spacing:** Formation offsets and an active separation pass keep every Grunt at least **`1.5m`** from all other living bots and players. Wingmen rejoin their leader when `> 16m` away.
 - **No vehicles:** `CActor::LinkToVehicle` blocks non-zero vehicle links for non-players (`mp_ai >= 1`), and `CPlayer::UpdateServerAI` ejects a Grunt if ever linked to one.

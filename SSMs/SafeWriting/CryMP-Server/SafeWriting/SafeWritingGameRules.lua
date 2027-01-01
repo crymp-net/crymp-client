@@ -919,7 +919,8 @@ if not SafeWritingGameRules.UpdatePings then
 		if (shooter and target and shooter.class == "Grunt" and target.class == "Grunt" and shooter.id ~= target.id) then
 			local team1 = self.game:GetTeam(shooter.id);
 			local team2 = self.game:GetTeam(target.id);
-			if (team1 == team2 and team1 ~= 0) then
+			local sameSquadFFA = (g_gameRules.class == "InstantAction" and BAI and BAI.AreSquadMates and BAI:AreSquadMates(shooter.id, target.id));
+			if (sameSquadFFA or (team1 == team2 and team1 ~= 0)) then
 				hit.damage = 0;
 				return;
 			end
